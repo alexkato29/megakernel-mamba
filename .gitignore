@@ -1,0 +1,6 @@
+notes/
+.claude/
+.zed/
+.DS_Store
+.venv/
+__pycache__/
