@@ -4,15 +4,14 @@ import torch
 
 from megakernel_mamba.oracle import gate_rmsnorm, mamba_block
 
-# 4 channels, 2 heads, d_state 3. Two tokens.
-A_LOG = torch.log(torch.tensor([math.log(2), math.log(4)]))  # A = [-ln 2, -ln 4]
+A_LOG = torch.log(torch.tensor([math.log(2), math.log(4)]))
 D = torch.tensor([1.0, -2.0])
 B = torch.tensor([1.0, 0.0, -1.0])
 C = torch.tensor([1.0, 1.0, 0.0])
 X = torch.tensor([[1.0, 2.0, 3.0, 4.0], [5.0, 6.0, 7.0, 8.0]])
-DT = torch.tensor([[2.0, 0.5], [1.0, 2.0]])  # a = [0.25, 0.5], then [0.5, 0.0625]
+DT = torch.tensor([[2.0, 0.5], [1.0, 2.0]])
 DT_BIAS = torch.tensor([0.5, -1.0])
-DT_RAW = torch.log(torch.expm1(DT)) - DT_BIAS  # softplus(DT_RAW + DT_BIAS) == DT
+DT_RAW = torch.log(torch.expm1(DT)) - DT_BIAS
 H0 = torch.ones(4, 3)
 
 Y1 = torch.tensor([3.5, 6.5, -3.5, -5.0])
@@ -58,7 +57,7 @@ def test_gate_rmsnorm_hand_computed() -> None:
     z = torch.tensor([20.0, 20.0, 0.0, 0.0])
     weight = torch.tensor([10.0, 0.5, 3.0, 4.0])
 
-    rms = math.sqrt((9 + 16 + 0 + 0) / 4 + EPS)  # 2.5, plus eps
+    rms = math.sqrt((9 + 16 + 0 + 0) / 4 + EPS)
     expected = torch.tensor([3 / rms * 10.0, -4 / rms * 0.5, 0.0, 0.0])
 
     torch.testing.assert_close(gate_rmsnorm(y, z, weight), expected)
