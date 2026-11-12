@@ -2,6 +2,13 @@ import torch
 from torch.nn.functional import silu, softplus
 
 
+def conv_step(
+    xbc_t: torch.Tensor, state: torch.Tensor, weight: torch.Tensor, bias: torch.Tensor
+) -> tuple[torch.Tensor, torch.Tensor]:
+    batch = torch.concat([state[..., 1:], xbc_t[..., None]], dim=-1)
+    conv = (batch * weight).sum(dim=-1)
+    return silu(conv + bias), batch
+
 def mamba_block(
     x_t: torch.Tensor,
     A_log: torch.Tensor,
