@@ -1,11 +1,18 @@
+from typing import cast
+
 import torch
 from torch import nn
 from torch.nn.functional import silu, softplus
 
-EPS = 1e-5
+EPS = 1e-5  # This is taken directly from `mamba_ssm`
+
+
+def rmsnorm(v: torch.Tensor) -> torch.Tensor:
+    return v / torch.sqrt(torch.mean(v**2, dim=-1, keepdim=True) + EPS)
 
 
 class MambaBlock(nn.Module):
+    input_norm: torch.Tensor
     a: torch.Tensor
     W_conv: torch.Tensor
     conv_biases: torch.Tensor
@@ -17,6 +24,7 @@ class MambaBlock(nn.Module):
 
     def __init__(
         self,
+        input_norm: torch.Tensor,
         a_log: torch.Tensor,
         W_conv: torch.Tensor,
         conv_biases: torch.Tensor,
@@ -24,7 +32,7 @@ class MambaBlock(nn.Module):
         dt_bias: torch.Tensor,
         rms_weight: torch.Tensor,
         W_in: torch.Tensor,
-        W_out: torch.Tensor,
+        W_out: torch.Tensor
     ) -> None:
         super().__init__()
 
@@ -32,6 +40,7 @@ class MambaBlock(nn.Module):
         self.d_inner = W_out.shape[1]
         self.d_state = (W_conv.shape[0] - self.d_inner) // 2
 
+        self.register_buffer("input_norm", input_norm)
         self.register_buffer("a", -torch.exp(a_log).view(self.nheads, 1, 1))
         self.register_buffer("W_conv", W_conv)
         self.register_buffer("conv_biases", conv_biases)
@@ -71,8 +80,7 @@ class MambaBlock(nn.Module):
 
     def _gated_rmsnorm(self, y_t: torch.Tensor, z_t: torch.Tensor) -> torch.Tensor:
         g = y_t * silu(z_t)
-        denom = torch.sqrt(torch.mean(g**2, dim=-1, keepdim=True) + EPS)
-        return g / denom * self.rms_weight
+        return rmsnorm(g) * self.rms_weight
 
     def step(
         self, u_t: torch.Tensor, XBC_hist: torch.Tensor, H: torch.Tensor,
@@ -92,6 +100,7 @@ class MambaBlock(nn.Module):
             next layer, shape (N, d_model). The history with this token's conv
             input appended and the oldest dropped. The updated SSM state.
         """
+        u_t = rmsnorm(u_t) * self.input_norm
         v = u_t @ self.W_in.T
         z_t, xbc_t, dt_raw = torch.split(
             v,
@@ -108,3 +117,55 @@ class MambaBlock(nn.Module):
         y_normed = self._gated_rmsnorm(y_t, z_t)
         out_t = y_normed @ self.W_out.T
         return out_t, XBC_hist, H_new
+
+
+class Mamba(nn.Module):
+    final_norm_weight: torch.Tensor
+    def __init__(
+        self,
+        final_norm_weight: torch.Tensor,
+        blocks: list[MambaBlock]
+    ) -> None:
+        super().__init__()
+        self.register_buffer("final_norm_weight", final_norm_weight)
+        self.blocks = nn.ModuleList(blocks)
+
+    def forward(
+        self, u_t: torch.Tensor, XBC_hist: torch.Tensor, H: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        """Runs one token of each of N sequences through every block.
+
+        Each block's output is added to the vector passed up to the next
+        block. The final norm is applied once after the last block.
+
+        Args:
+            u_t: Each sequence's input vector, shape (N, d_model). Left
+                unchanged.
+            XBC_hist: Every block's conv inputs from the previous 3 tokens,
+                shape (n_blocks, N, d_inner + 2 * d_state, 3). The block
+                axis comes first.
+            H: Every block's SSM state after the previous token, shape
+                (n_blocks, N, d_inner, d_state).
+
+        Returns:
+            A tuple of three tensors. Each sequence's output vector after the
+            final norm, shape (N, d_model). The updated histories and the
+            updated SSM states, as new tensors with the same shapes as the
+            arguments.
+        """
+        histories, states = [], []
+        prev_out: torch.Tensor = u_t.clone()
+
+        for idx, block in enumerate(self.blocks):
+            block = cast(MambaBlock, block)
+            residual, hist_b, h_b = block.step(prev_out, XBC_hist[idx], H[idx])
+            prev_out += residual
+            histories.append(hist_b)
+            states.append(h_b)
+
+        out = rmsnorm(prev_out) * self.final_norm_weight
+        return (
+            out,
+            torch.stack(histories),
+            torch.stack(states)
+        )
