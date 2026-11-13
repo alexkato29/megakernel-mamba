@@ -1,41 +1,110 @@
 import torch
+from torch import nn
 from torch.nn.functional import silu, softplus
 
+EPS = 1e-5
 
-def conv_step(
-    xbc_t: torch.Tensor, state: torch.Tensor, weight: torch.Tensor, bias: torch.Tensor
-) -> tuple[torch.Tensor, torch.Tensor]:
-    batch = torch.concat([state[..., 1:], xbc_t[..., None]], dim=-1)
-    conv = (batch * weight).sum(dim=-1)
-    return silu(conv + bias), batch
 
-def mamba_block(
-    x_t: torch.Tensor,
-    A_log: torch.Tensor,
-    dt_raw: torch.Tensor,
-    dt_bias: torch.Tensor,
-    b_t: torch.Tensor,
-    h_prev: torch.Tensor,
-    c_t: torch.Tensor,
-    D: torch.Tensor
-) -> tuple[torch.Tensor, torch.Tensor]:
-    dt_t = softplus(dt_raw + dt_bias)
-    A = -torch.exp(A_log)
+class MambaBlock(nn.Module):
+    a: torch.Tensor
+    W_conv: torch.Tensor
+    conv_biases: torch.Tensor
+    dt_bias: torch.Tensor
+    d: torch.Tensor
+    rms_weight: torch.Tensor
+    W_in: torch.Tensor
+    W_out: torch.Tensor
 
-    nheads = A.shape[0]
+    def __init__(
+        self,
+        a_log: torch.Tensor,
+        W_conv: torch.Tensor,
+        conv_biases: torch.Tensor,
+        d: torch.Tensor,
+        dt_bias: torch.Tensor,
+        rms_weight: torch.Tensor,
+        W_in: torch.Tensor,
+        W_out: torch.Tensor,
+    ) -> None:
+        super().__init__()
 
-    x_t = x_t.view(nheads, -1)
-    dt_t = dt_t.view(nheads, 1, 1)
-    h = h_prev.view(nheads, x_t.shape[1], -1)
-    a_t = torch.exp(dt_t * A.view(nheads, 1, 1))
+        self.nheads = a_log.shape[0]
+        self.d_inner = W_out.shape[1]
+        self.d_state = (W_conv.shape[0] - self.d_inner) // 2
 
-    h = a_t * h + dt_t * x_t.unsqueeze(-1) * b_t
-    y_t = h @ c_t + D.view(nheads, 1) * x_t
+        self.register_buffer("a", -torch.exp(a_log).view(self.nheads, 1, 1))
+        self.register_buffer("W_conv", W_conv)
+        self.register_buffer("conv_biases", conv_biases)
+        self.register_buffer("dt_bias", dt_bias)
+        self.register_buffer("d", d.view(self.nheads, 1))
+        self.register_buffer("rms_weight", rms_weight)
+        self.register_buffer("W_in", W_in)
+        self.register_buffer("W_out", W_out)
 
-    return y_t.flatten(), h.view(h_prev.shape)
+    def _conv_step(
+        self, xbc_t: torch.Tensor, XBC_hist: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        XBC_window = torch.concat([XBC_hist, xbc_t[..., None]], dim=-1)
+        conv = (XBC_window * self.W_conv).sum(dim=-1)
+        return silu(conv + self.conv_biases), XBC_window[..., 1:]
 
-def gate_rmsnorm(
-    y_t: torch.Tensor, z_t: torch.Tensor, weight: torch.Tensor
-) -> torch.Tensor:
-    g = y_t * silu(z_t)
-    return g / torch.sqrt(torch.mean(torch.pow(g, 2)) + 1e-5) * weight
+    def _update_state(
+        self,
+        x_t: torch.Tensor,
+        dt_raw: torch.Tensor,
+        b_t: torch.Tensor,
+        H_prev: torch.Tensor,
+        c_t: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        n = x_t.shape[0]
+        dt_t = softplus(dt_raw + self.dt_bias)
+
+        x_t = x_t.view(n, self.nheads, -1)
+        dt_t = dt_t.view(n, self.nheads, 1, 1)
+        H = H_prev.view(n, self.nheads, x_t.shape[2], -1)
+        a_t = torch.exp(dt_t * self.a)
+
+        H = a_t * H + dt_t * x_t.unsqueeze(-1) * b_t[:, None, None, :]
+        y_t = (H * c_t[:, None, None, :]).sum(dim=-1) + self.d * x_t
+
+        return y_t.flatten(1), H.view(H_prev.shape)
+
+    def _gated_rmsnorm(self, y_t: torch.Tensor, z_t: torch.Tensor) -> torch.Tensor:
+        g = y_t * silu(z_t)
+        denom = torch.sqrt(torch.mean(g**2, dim=-1, keepdim=True) + EPS)
+        return g / denom * self.rms_weight
+
+    def step(
+        self, u_t: torch.Tensor, XBC_hist: torch.Tensor, H: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        """Runs one token of each of N sequences through a Mamba-2 block.
+
+        Args:
+            u_t: Each sequence's vector entering the block, shape (N, d_model).
+            XBC_hist: The conv inputs from the previous 3 tokens, oldest first,
+                shape (N, d_inner + 2 * d_state, 3). These are the raw values
+                out of W_in, before the conv.
+            H: The SSM state after the previous token, shape
+                (N, d_inner, d_state).
+
+        Returns:
+            A tuple of three tensors. Each sequence's output vector for the
+            next layer, shape (N, d_model). The history with this token's conv
+            input appended and the oldest dropped. The updated SSM state.
+        """
+        v = u_t @ self.W_in.T
+        z_t, xbc_t, dt_raw = torch.split(
+            v,
+            [self.d_inner, self.d_inner + 2 * self.d_state, self.nheads],
+            dim=-1
+        )
+        xbc_t, XBC_hist = self._conv_step(xbc_t, XBC_hist)
+        x_t, b_t, c_t = torch.split(
+            xbc_t,
+            [self.d_inner, self.d_state, self.d_state],
+            dim=-1
+        )
+        y_t, H_new = self._update_state(x_t, dt_raw, b_t, H, c_t)
+        y_normed = self._gated_rmsnorm(y_t, z_t)
+        out_t = y_normed @ self.W_out.T
+        return out_t, XBC_hist, H_new
