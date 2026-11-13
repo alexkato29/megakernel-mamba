@@ -2,7 +2,7 @@ import math
 
 import torch
 
-from megakernel_mamba.oracle import gate_rmsnorm, mamba_block
+from megakernel_mamba.reference import gate_rmsnorm, mamba_block
 
 A_LOG = torch.log(torch.tensor([math.log(2), math.log(4)]))
 D = torch.tensor([1.0, -2.0])

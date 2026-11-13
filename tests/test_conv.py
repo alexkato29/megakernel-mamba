@@ -1,7 +1,7 @@
 import torch
 from torch.nn.functional import silu
 
-from megakernel_mamba.oracle import conv_step
+from megakernel_mamba.reference import conv_step
 
 
 def test_conv_step_ordering_and_depthwise() -> None:
