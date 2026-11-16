@@ -169,3 +169,36 @@ class Mamba(nn.Module):
             torch.stack(histories),
             torch.stack(states)
         )
+
+
+def mamba_from_state_dict(state_dict: dict[str, torch.Tensor]) -> Mamba:
+    """Builds a Mamba from a mamba_ssm Mamba-2 checkpoint.
+
+    Uses every block in the checkpoint. The embedding and the vocabulary
+    head are ignored.
+
+    Args:
+        state_dict: The checkpoint's tensors under mamba_ssm's names, such as
+            backbone.layers.0.mixer.in_proj.weight.
+
+    Returns:
+        The model, with its weights on the device and dtype of the
+        checkpoint's tensors.
+    """
+    blocks = []
+    while f"backbone.layers.{len(blocks)}.norm.weight" in state_dict:
+        layer = f"backbone.layers.{len(blocks)}."
+        blocks.append(
+            MambaBlock(
+                input_norm=state_dict[layer + "norm.weight"],
+                a_log=state_dict[layer + "mixer.A_log"],
+                W_conv=state_dict[layer + "mixer.conv1d.weight"].squeeze(1),
+                conv_biases=state_dict[layer + "mixer.conv1d.bias"],
+                d=state_dict[layer + "mixer.D"],
+                dt_bias=state_dict[layer + "mixer.dt_bias"],
+                rms_weight=state_dict[layer + "mixer.norm.weight"],
+                W_in=state_dict[layer + "mixer.in_proj.weight"],
+                W_out=state_dict[layer + "mixer.out_proj.weight"],
+            )
+        )
+    return Mamba(state_dict["backbone.norm_f.weight"], blocks)

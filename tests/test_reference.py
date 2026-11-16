@@ -3,7 +3,7 @@ import math
 import torch
 from torch.nn.functional import silu
 
-from megakernel_mamba.reference import Mamba, MambaBlock
+from megakernel_mamba.reference import Mamba, MambaBlock, mamba_from_state_dict
 
 A_LOG = torch.log(torch.tensor([math.log(2), math.log(4)]))
 D = torch.tensor([1.0, -2.0])
@@ -377,3 +377,32 @@ def test_model_two_blocks_three_sequences() -> None:
     torch.testing.assert_close(history0, torch.zeros(2, 3, CONV_DIM, 3))
     torch.testing.assert_close(h0, torch.zeros(2, 3, D_INNER, D_STATE))
     torch.testing.assert_close(u, u0)
+
+
+def test_mamba_from_state_dict_matches_direct_construction() -> None:
+    state_dict = {"backbone.norm_f.weight": pattern((D_MODEL,), 4.3)}
+    for i, offset in enumerate([0.0, 0.4]):
+        layer = f"backbone.layers.{i}."
+        state_dict |= {
+            layer + "norm.weight": pattern((D_MODEL,), 3.1 + offset),
+            layer + "mixer.A_log": pattern((NHEADS,), 1.3 + offset),
+            layer + "mixer.conv1d.weight": pattern((CONV_DIM, 1, 4), 0.9 + offset),
+            layer + "mixer.conv1d.bias": pattern((CONV_DIM,), 1.1 + offset),
+            layer + "mixer.D": pattern((NHEADS,), 1.9 + offset),
+            layer + "mixer.dt_bias": pattern((NHEADS,), 1.7 + offset),
+            layer + "mixer.norm.weight": pattern((D_INNER,), 2.3 + offset),
+            layer + "mixer.in_proj.weight": pattern(
+                (2 * D_INNER + 2 * D_STATE + NHEADS, D_MODEL), 0.7 + offset
+            ),
+            layer + "mixer.out_proj.weight": pattern((D_MODEL, D_INNER), 0.5 + offset),
+        }
+    direct = Mamba(pattern((D_MODEL,), 4.3), [make_pattern_block(), make_pattern_block(0.4)])
+    u = pattern((3, D_MODEL), 2.9)
+    history = torch.zeros(2, 3, CONV_DIM, 3)
+    h = torch.zeros(2, 3, D_INNER, D_STATE)
+
+    loaded = mamba_from_state_dict(state_dict)
+
+    assert len(loaded.blocks) == 2
+    for got, expected in zip(loaded(u, history, h), direct(u, history, h)):
+        torch.testing.assert_close(got, expected)
