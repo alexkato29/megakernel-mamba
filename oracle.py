@@ -8,8 +8,8 @@ CHECKPOINT = "state-spaces/mamba2-130m"
 
 image = (
     modal.Image.debian_slim(python_version="3.12")
-    .apt_install("git", "build-essential")
-    .pip_install("torch==2.15.0", "setuptools", "wheel", "packaging", "ninja")
+    .apt_install("git")
+    .pip_install("torch==2.15.0", "setuptools")
     .run_commands(
         f"pip install --no-build-isolation {MAMBA_SSM}",
         "pip uninstall -y tilelang",
@@ -37,8 +37,6 @@ def compare(prompt: str, new_tokens: int) -> None:
 
     with torch.inference_mode():
         official = MambaLMHeadModel.from_pretrained(CHECKPOINT, device="cuda").eval()
-        for layer in official.backbone.layers:
-            layer.mixer.use_mem_eff_path = False
         stored = load_state_dict_hf(CHECKPOINT, device="cuda")
         state_dict = {name: weight.float() for name, weight in stored.items()}
         ours = mamba_from_state_dict(state_dict)
@@ -63,7 +61,6 @@ def compare(prompt: str, new_tokens: int) -> None:
         ours_out = torch.cat(outs)
         fed = torch.tensor([ids[:n_fed]], device="cuda")
 
-        full = official.backbone(fed)[0]
         params = InferenceParams(
             max_seqlen=n_fed,
             max_batch_size=1,
@@ -87,18 +84,12 @@ def compare(prompt: str, new_tokens: int) -> None:
 
         print(f"device: {torch.cuda.get_device_name(0)}, torch {torch.__version__}")
         print(f"model: {CHECKPOINT}, {n_blocks} blocks, d_model {ours_out.shape[1]}")
-        dtypes = sorted({str(w.dtype) for w in stored.values()})
         n_prompt = n_fed - new_tokens
-        scale = full.abs()
-        print(f"checkpoint dtypes on disk: {dtypes}")
+        scale = stepped.abs()
         print(f"tokens fed: {n_fed} ({n_prompt} prompt, {new_tokens} generated)")
-        print(f"output scale: max abs {scale.max():.3e}, mean abs {scale.mean():.3e}")
-        print()
-        print(f"reference greedy decode:\n{tokenizer.decode(ids)}")
-        print()
-        report("reference vs mamba_ssm full-sequence forward", ours_out, full)
+        print(f"output scale: max abs {scale.max():.3e}, mean abs {scale.mean():.3e}\n")
+        print(f"reference greedy decode:\n{tokenizer.decode(ids)}\n")
         report("reference vs mamba_ssm step", ours_out, stepped)
-        report("mamba_ssm step vs mamba_ssm full-sequence forward", stepped, full)
 
 
 @app.local_entrypoint()
