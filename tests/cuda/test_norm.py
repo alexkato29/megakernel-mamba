@@ -2,6 +2,7 @@ import math
 
 import pytest
 import torch
+from torch.nn.functional import silu
 
 from megakernel_mamba.cuda import extension
 from megakernel_mamba.reference import rmsnorm
@@ -73,3 +74,45 @@ def test_rmsnorm_leaves_inputs_unchanged() -> None:
     run(v, w)
     assert torch.equal(v, v_before)
     assert torch.equal(w, w_before)
+
+
+def run_gated(y: torch.Tensor, z: torch.Tensor, w: torch.Tensor) -> torch.Tensor:
+    out = torch.empty_like(y)
+    extension().gated_rmsnorm(y, z, w, out)
+    return out
+
+
+def test_gated_rmsnorm_hand_table() -> None:
+    y = torch.tensor([3.0, 4.0]).cuda()
+    z = torch.tensor([100.0, -100.0]).cuda()
+    w = torch.tensor([2.0, 0.5]).cuda()
+    expected = [300 / math.sqrt(45000 + 1e-5) * 2, 0.0]
+    assert run_gated(y, z, w).tolist() == pytest.approx(expected, rel=RTOL, abs=1e-30)
+
+
+@pytest.mark.parametrize("n", [1536, 777, 5])
+def test_gated_rmsnorm_matches_reference(n: int) -> None:
+    y, z, w = random(n), random(n + 1)[:n], random(n + 2)[:n]
+    expected = rmsnorm(y * silu(z)) * w
+    torch.testing.assert_close(run_gated(y, z, w), expected, rtol=RTOL, atol=1e-7)
+
+
+def test_gated_rmsnorm_closed_gate_gives_zeros() -> None:
+    out = run_gated(random(777), torch.full((777,), -100.0).cuda(), random(778)[:777])
+    assert out.abs().max() < 1e-30
+
+
+def test_gated_rmsnorm_writes_only_its_outputs() -> None:
+    n = 777
+    buffer = torch.full((n + 512,), -7.0).cuda()
+    extension().gated_rmsnorm(random(n), random(n), random(n), buffer[:n])
+    assert (buffer[n:] == -7.0).all()
+
+
+def test_gated_rmsnorm_leaves_inputs_unchanged() -> None:
+    y, z, w = random(777), random(778)[:777], random(779)[:777]
+    before = y.clone(), z.clone(), w.clone()
+    run_gated(y, z, w)
+    assert torch.equal(y, before[0])
+    assert torch.equal(z, before[1])
+    assert torch.equal(w, before[2])

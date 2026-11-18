@@ -1,8 +1,7 @@
 #include "api.h"
+#include "silu.h"
 
 constexpr int THREADS = 256;
-
-__device__ float silu(float x) { return x / (1.0f + expf(-x)); }
 
 __device__ void conv_single_channel(const float* x, float* hist, const float* W,
                                     const float* bias, float* out, int c) {
