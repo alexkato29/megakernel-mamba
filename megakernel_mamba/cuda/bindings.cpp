@@ -3,4 +3,6 @@
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
     m.def("gemv", &gemv, "out = W @ v (CUDA)", py::arg("W"), py::arg("v"),
           py::arg("out"));
+    m.def("rmsnorm", &rmsnorm, "out = v / sqrt(mean(v^2) + 1e-5) * w (CUDA)",
+          py::arg("v"), py::arg("w"), py::arg("out"));
 }
