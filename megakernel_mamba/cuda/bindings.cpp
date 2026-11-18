@@ -5,4 +5,7 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
           py::arg("out"));
     m.def("rmsnorm", &rmsnorm, "out = v / sqrt(mean(v^2) + 1e-5) * w (CUDA)",
           py::arg("v"), py::arg("w"), py::arg("out"));
+    m.def("conv_step", &conv_step,
+          "out = silu(sum([hist, x] * W) + bias), hist shifted in place (CUDA)",
+          py::arg("x"), py::arg("hist"), py::arg("W"), py::arg("bias"), py::arg("out"));
 }
