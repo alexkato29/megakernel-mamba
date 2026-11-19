@@ -1,5 +1,5 @@
 #include "api.h"
-#include "silu.h"
+#include "helpers.h"
 
 constexpr int THREADS = 256;
 constexpr float EPS = 1e-5f; // Taken directly from mamba_ssm

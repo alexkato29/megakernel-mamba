@@ -1,5 +1,5 @@
 #include "api.h"
-#include "silu.h"
+#include "helpers.h"
 
 constexpr int THREADS = 256;
 

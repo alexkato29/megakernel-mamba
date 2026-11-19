@@ -11,4 +11,9 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
     m.def("conv_step", &conv_step,
           "out = silu(sum([hist, x] * W) + bias), hist shifted in place (CUDA)",
           py::arg("x"), py::arg("hist"), py::arg("W"), py::arg("bias"), py::arg("out"));
+    m.def("state_update", &state_update,
+          "dt = softplus(dt_raw + dt_bias), H = exp(dt * a) * H + dt * x * b in place, "
+          "out = H @ c + d * x (CUDA)",
+          py::arg("x"), py::arg("dt_raw"), py::arg("b"), py::arg("c"), py::arg("H"),
+          py::arg("a"), py::arg("dt_bias"), py::arg("d"), py::arg("out"));
 }
