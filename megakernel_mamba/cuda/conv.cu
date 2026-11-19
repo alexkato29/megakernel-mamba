@@ -4,7 +4,7 @@
 constexpr int THREADS = 256;
 
 __device__ void conv_single_channel(const float* x, float* hist, const float* W,
-                                    const float* bias, float* out, int c) {
+                                    const float* bias, float* out, const int c) {
     float sum = bias[c];
     for (int offset = 0; offset < 3; offset++)
         sum += hist[c * 3 + offset] * W[c * 4 + offset];
@@ -18,14 +18,14 @@ __device__ void conv_single_channel(const float* x, float* hist, const float* W,
 }
 
 __global__ void conv_step_kernel(const float* x, float* hist, const float* W,
-                                 const float* bias, float* out, int channels) {
-    int channel = blockIdx.x * blockDim.x + threadIdx.x;
+                                 const float* bias, float* out, const int channels) {
+    const int channel = blockIdx.x * blockDim.x + threadIdx.x;
     if (channel < channels) conv_single_channel(x, hist, W, bias, out, channel);
 }
 
 void conv_step(torch::Tensor x, torch::Tensor hist, torch::Tensor W, torch::Tensor bias,
                torch::Tensor out) {
-    int channels = out.size(0);
+    const int channels = out.size(0);
     conv_step_kernel<<<(channels + THREADS - 1) / THREADS, THREADS>>>(
         x.data_ptr<float>(), hist.data_ptr<float>(), W.data_ptr<float>(),
         bias.data_ptr<float>(), out.data_ptr<float>(), channels);

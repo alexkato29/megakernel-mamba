@@ -2,7 +2,8 @@
 
 constexpr int THREADS = 256;
 
-__device__ float dot_row(const float* W, const float* v, int row, int cols) {
+__device__ float dot_row(const float* v, const float* W, const int row,
+                         const int cols) {
     float sum = 0.0f;
     for (int i = 0; i < cols; i++) {
         sum += W[row * cols + i] * v[i];
@@ -10,15 +11,15 @@ __device__ float dot_row(const float* W, const float* v, int row, int cols) {
     return sum;
 }
 
-__global__ void gemv_kernel(const float* W, const float* v, float* out, int rows,
-                            int cols) {
-    int row = blockIdx.x * blockDim.x + threadIdx.x;
-    if (row < rows) out[row] = dot_row(W, v, row, cols);
+__global__ void gemv_kernel(const float* v, const float* W, float* out, const int rows,
+                            const int cols) {
+    const int row = blockIdx.x * blockDim.x + threadIdx.x;
+    if (row < rows) out[row] = dot_row(v, W, row, cols);
 }
 
-void gemv(torch::Tensor W, torch::Tensor v, torch::Tensor out) {
-    int rows = W.size(0);
-    int cols = W.size(1);
+void gemv(torch::Tensor v, torch::Tensor W, torch::Tensor out) {
+    const int rows = W.size(0);
+    const int cols = W.size(1);
     gemv_kernel<<<(rows + THREADS - 1) / THREADS, THREADS>>>(
-        W.data_ptr<float>(), v.data_ptr<float>(), out.data_ptr<float>(), rows, cols);
+        v.data_ptr<float>(), W.data_ptr<float>(), out.data_ptr<float>(), rows, cols);
 }

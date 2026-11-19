@@ -4,15 +4,15 @@
 constexpr int THREADS = 256;
 constexpr float EPS = 1e-5f; // Taken directly from mamba_ssm
 
-__device__ void compute_gate(const float* y, const float* z, float* g, int size) {
+__device__ void compute_gate(const float* y, const float* z, float* g, const int size) {
     for (int i = threadIdx.x; i < size; i += blockDim.x)
         g[i] = y[i] * silu(z[i]);
 }
 
-__device__ void rmsnorm_block(const float* v, const float* w, float* out, int size,
-                              float* partials, float* shared_scale) {
-    int thread = threadIdx.x;
-    int threads = blockDim.x;
+__device__ void rmsnorm_block(const float* v, const float* w, float* partials,
+                              float* shared_scale, float* out, const int size) {
+    const int thread = threadIdx.x;
+    const int threads = blockDim.x;
 
     float partial = 0.0f;
     for (int i = thread; i < size; i += threads) {
@@ -30,25 +30,26 @@ __device__ void rmsnorm_block(const float* v, const float* w, float* out, int si
     }
     __syncthreads();
 
-    float scale = *shared_scale;
+    const float scale = *shared_scale;
     for (int i = thread; i < size; i += threads) {
         out[i] = v[i] * scale * w[i];
     }
 }
 
-__global__ void rmsnorm_kernel(const float* v, const float* w, float* out, int size) {
+__global__ void rmsnorm_kernel(const float* v, const float* w, float* out,
+                               const int size) {
     __shared__ float partials[THREADS];
     __shared__ float scale;
-    rmsnorm_block(v, w, out, size, partials, &scale);
+    rmsnorm_block(v, w, partials, &scale, out, size);
 }
 
 __global__ void gated_rmsnorm_kernel(const float* y, const float* z, const float* w,
-                                     float* out, int size) {
+                                     float* out, const int size) {
     __shared__ float partials[THREADS];
     __shared__ float scale;
     extern __shared__ float g[];
     compute_gate(y, z, g, size);
-    rmsnorm_block(g, w, out, size, partials, &scale);
+    rmsnorm_block(g, w, partials, &scale, out, size);
 }
 
 void rmsnorm(torch::Tensor v, torch::Tensor w, torch::Tensor out) {
@@ -58,7 +59,7 @@ void rmsnorm(torch::Tensor v, torch::Tensor w, torch::Tensor out) {
 
 void gated_rmsnorm(torch::Tensor y, torch::Tensor z, torch::Tensor w,
                    torch::Tensor out) {
-    int size = y.size(0);
+    const int size = y.size(0);
     gated_rmsnorm_kernel<<<1, THREADS, size * sizeof(float)>>>(
         y.data_ptr<float>(), z.data_ptr<float>(), w.data_ptr<float>(),
         out.data_ptr<float>(), size);
