@@ -1,4 +1,5 @@
 #include "api.h"
+#include "mamba.h"
 
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
     m.def("gemv", &gemv, "out = W @ v (CUDA)", py::arg("v"), py::arg("W"),
@@ -16,4 +17,19 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
           "out = H @ c + d * x (CUDA)",
           py::arg("x"), py::arg("dt_raw"), py::arg("b"), py::arg("c"), py::arg("H"),
           py::arg("a"), py::arg("dt_bias"), py::arg("d"), py::arg("out"));
+    m.def("add", &add, "out = x + y, out may be x or y (CUDA)", py::arg("x"),
+          py::arg("y"), py::arg("out"));
+    py::class_<Mamba>(m, "Mamba")
+        .def(py::init<torch::Tensor, torch::Tensor, torch::Tensor, torch::Tensor,
+                      torch::Tensor, torch::Tensor, torch::Tensor, torch::Tensor,
+                      torch::Tensor, torch::Tensor>(),
+             py::arg("input_norm"), py::arg("W_in"), py::arg("W_conv"),
+             py::arg("conv_biases"), py::arg("a"), py::arg("dt_bias"), py::arg("d"),
+             py::arg("rms_weight"), py::arg("W_out"), py::arg("final_norm_weight"))
+        .def("block_step", &Mamba::block_step,
+             "u += block(u), hist and H updated in place (CUDA)", py::arg("layer"),
+             py::arg("u"), py::arg("hist"), py::arg("H"))
+        .def("forward", &Mamba::forward,
+             "out = final_norm(all blocks(u)), hist and H updated in place (CUDA)",
+             py::arg("u"), py::arg("hist"), py::arg("H"), py::arg("out"));
 }

@@ -1,27 +1,31 @@
 # pyright: reportMissingImports=false
+from pathlib import Path
+
 import modal
 
+REPO = Path(__file__).parent.parent
 MAMBA_SSM = (
     "git+https://github.com/state-spaces/mamba@e9594ce1c732d97440f0332fdc43170a2294dbfa"
 )
 CHECKPOINT = "state-spaces/mamba2-130m"
 
 image = (
-    modal.Image.debian_slim(python_version="3.12")
+    modal.Image.from_registry("nvidia/cuda:13.2.1-devel-ubuntu24.04", add_python="3.12")
     .apt_install("git")
-    .pip_install("torch==2.15.0", "setuptools")
+    .pip_install("torch==2.15.0", "setuptools", "ninja")
     .run_commands(
         f"pip install --no-build-isolation {MAMBA_SSM}",
         "pip uninstall -y tilelang",
     )
-    .add_local_python_source("megakernel_mamba")
+    .add_local_dir(REPO / "megakernel_mamba", remote_path="/root/megakernel_mamba")
 )
 app = modal.App("mamba-oracle", image=image)
 
 
 @app.function(gpu="B200", timeout=900)
 def compare(prompt: str, new_tokens: int) -> None:
-    """Greedy-decodes with the reference, then replays the tokens through mamba_ssm.
+    """Greedy-decodes with the reference, then replays the tokens through mamba_ssm
+    and through the CUDA model.
 
     Args:
         prompt: Text to start from.
@@ -33,6 +37,7 @@ def compare(prompt: str, new_tokens: int) -> None:
     from mamba_ssm.utils.hf import load_state_dict_hf
     from transformers import AutoTokenizer
 
+    from megakernel_mamba.cuda import mamba
     from megakernel_mamba.reference import mamba_from_state_dict
 
     with torch.inference_mode():
@@ -74,6 +79,13 @@ def compare(prompt: str, new_tokens: int) -> None:
             ]
         )
 
+        cuda_model = mamba(ours)
+        cuda_history = torch.zeros(n_blocks, conv_dim, 3, device="cuda")
+        cuda_h = torch.zeros(h.shape[0], h.shape[2], h.shape[3], device="cuda")
+        cuda_out = torch.empty_like(ours_out)
+        for t in range(n_fed):
+            cuda_model.forward(embedding[ids[t]], cuda_history, cuda_h, cuda_out[t])
+
         def report(name: str, a: torch.Tensor, b: torch.Tensor) -> None:
             diff = (a - b).abs()
             same = ((a @ head.T).argmax(-1) == (b @ head.T).argmax(-1)).sum()
@@ -90,6 +102,8 @@ def compare(prompt: str, new_tokens: int) -> None:
         print(f"output scale: max abs {scale.max():.3e}, mean abs {scale.mean():.3e}\n")
         print(f"reference greedy decode:\n{tokenizer.decode(ids)}\n")
         report("reference vs mamba_ssm step", ours_out, stepped)
+        report("cuda vs reference", cuda_out, ours_out)
+        report("cuda vs mamba_ssm step", cuda_out, stepped)
 
 
 @app.local_entrypoint()
