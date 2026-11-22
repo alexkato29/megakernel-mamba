@@ -5,7 +5,7 @@ struct Mamba {
     torch::Tensor input_norm, W_in, W_conv, conv_biases, a, dt_bias, d, rms_weight,
         W_out, final_norm_weight;
     torch::Tensor running, normed, projected, conv_out, y, gated, block_out;
-    int layers, d_model, d_inner, d_state, d_xbc, heads;
+    int layers, d_inner, d_state, d_xbc, heads;
 
     Mamba(torch::Tensor input_norm, torch::Tensor W_in, torch::Tensor W_conv,
           torch::Tensor conv_biases, torch::Tensor a, torch::Tensor dt_bias,

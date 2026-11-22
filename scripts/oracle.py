@@ -1,4 +1,3 @@
-# pyright: reportMissingImports=false
 from pathlib import Path
 
 import modal
@@ -24,18 +23,21 @@ app = modal.App("mamba-oracle", image=image)
 
 @app.function(gpu="B200", timeout=900)
 def compare(prompt: str, new_tokens: int) -> None:
-    """Greedy-decodes with the reference, then replays the tokens through mamba_ssm
-    and through the CUDA model.
+    """Compares the reference and the CUDA model against mamba_ssm on one decode.
+
+    Greedy-decodes with the reference, replays the same tokens through mamba_ssm
+    and the CUDA model, and prints the differences.
 
     Args:
         prompt: Text to start from.
         new_tokens: How many tokens the reference generates after the prompt.
     """
+    # The four ignored imports are installed only in the Modal image.
     import torch
-    from mamba_ssm import MambaLMHeadModel
-    from mamba_ssm.utils.generation import InferenceParams
-    from mamba_ssm.utils.hf import load_state_dict_hf
-    from transformers import AutoTokenizer
+    from mamba_ssm import MambaLMHeadModel  # pyright: ignore[reportMissingImports]
+    from mamba_ssm.utils.generation import InferenceParams  # pyright: ignore[reportMissingImports]
+    from mamba_ssm.utils.hf import load_state_dict_hf  # pyright: ignore[reportMissingImports]
+    from transformers import AutoTokenizer  # pyright: ignore[reportMissingImports]
 
     from megakernel_mamba.cuda import mamba
     from megakernel_mamba.reference import mamba_from_state_dict
@@ -61,10 +63,10 @@ def compare(prompt: str, new_tokens: int) -> None:
         for t in range(n_fed):
             out, history, h = ours(embedding[ids[t]][None], history, h)
             outs.append(out)
-            if t + 1 == len(ids):
+            if t + 1 == len(ids) and len(ids) < n_fed:
                 ids.append(int((out @ head.T).argmax()))
         ours_out = torch.cat(outs)
-        fed = torch.tensor([ids[:n_fed]], device="cuda")
+        fed = torch.tensor([ids], device="cuda")
 
         params = InferenceParams(
             max_seqlen=n_fed,

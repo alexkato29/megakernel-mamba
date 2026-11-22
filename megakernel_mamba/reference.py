@@ -4,11 +4,11 @@ import torch
 from torch import nn
 from torch.nn.functional import silu, softplus
 
-EPS = 1e-5  # This is taken directly from `mamba_ssm`
+_EPS = 1e-5  # This is taken directly from `mamba_ssm`
 
 
 def rmsnorm(v: torch.Tensor) -> torch.Tensor:
-    return v / torch.sqrt(torch.mean(v**2, dim=-1, keepdim=True) + EPS)
+    return v / torch.sqrt(torch.mean(v**2, dim=-1, keepdim=True) + _EPS)
 
 
 class MambaBlock(nn.Module):
@@ -32,8 +32,28 @@ class MambaBlock(nn.Module):
         dt_bias: torch.Tensor,
         rms_weight: torch.Tensor,
         W_in: torch.Tensor,
-        W_out: torch.Tensor
+        W_out: torch.Tensor,
     ) -> None:
+        """Stores one block's weights as buffers.
+
+        Sizes are read from the weights: nheads from a_log, d_inner from W_out,
+        d_state from W_conv. The tensors are kept without copying, except a_log.
+
+        Args:
+            input_norm: Scale of the norm on the block's input, shape (d_model,).
+            a_log: Log of each head's decay rate, shape (nheads,). Kept as
+                a = -exp(a_log).
+            W_conv: Depthwise conv taps, oldest token first, shape
+                (d_inner + 2 * d_state, 4).
+            conv_biases: Conv bias per channel, shape (d_inner + 2 * d_state,).
+            d: Each head's skip weight on x, shape (nheads,).
+            dt_bias: Each head's bias on the step size, shape (nheads,).
+            rms_weight: Scale of the gated norm, shape (d_inner,).
+            W_in: Input projection, shape
+                (2 * d_inner + 2 * d_state + nheads, d_model). Rows are ordered
+                z, then x, b, c, then dt.
+            W_out: Output projection, shape (d_model, d_inner).
+        """
         super().__init__()
 
         self.nheads = a_log.shape[0]
@@ -83,7 +103,10 @@ class MambaBlock(nn.Module):
         return rmsnorm(g) * self.rms_weight
 
     def step(
-        self, u_t: torch.Tensor, XBC_hist: torch.Tensor, H: torch.Tensor,
+        self,
+        u_t: torch.Tensor,
+        XBC_hist: torch.Tensor,
+        H: torch.Tensor,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         """Runs one token of each of N sequences through a Mamba-2 block.
 
@@ -96,22 +119,20 @@ class MambaBlock(nn.Module):
                 (N, d_inner, d_state).
 
         Returns:
-            A tuple of three tensors. Each sequence's output vector for the
-            next layer, shape (N, d_model). The history with this token's conv
-            input appended and the oldest dropped. The updated SSM state.
+            A tuple of three tensors. Each sequence's block output, shape
+            (N, d_model), which the caller adds to u_t to get the next block's
+            input. The history with this token's conv input appended and the
+            oldest dropped. The updated SSM state. All three are new tensors,
+            u_t, XBC_hist and H are left unchanged.
         """
         u_t = rmsnorm(u_t) * self.input_norm
         v = u_t @ self.W_in.T
         z_t, xbc_t, dt_raw = torch.split(
-            v,
-            [self.d_inner, self.d_inner + 2 * self.d_state, self.nheads],
-            dim=-1
+            v, [self.d_inner, self.d_inner + 2 * self.d_state, self.nheads], dim=-1
         )
         xbc_t, XBC_hist = self._conv_step(xbc_t, XBC_hist)
         x_t, b_t, c_t = torch.split(
-            xbc_t,
-            [self.d_inner, self.d_state, self.d_state],
-            dim=-1
+            xbc_t, [self.d_inner, self.d_state, self.d_state], dim=-1
         )
         y_t, H_new = self._update_state(x_t, dt_raw, b_t, H, c_t)
         y_normed = self._gated_rmsnorm(y_t, z_t)
@@ -121,10 +142,9 @@ class MambaBlock(nn.Module):
 
 class Mamba(nn.Module):
     final_norm_weight: torch.Tensor
+
     def __init__(
-        self,
-        final_norm_weight: torch.Tensor,
-        blocks: list[MambaBlock]
+        self, final_norm_weight: torch.Tensor, blocks: list[MambaBlock]
     ) -> None:
         super().__init__()
         self.register_buffer("final_norm_weight", final_norm_weight)
@@ -164,11 +184,7 @@ class Mamba(nn.Module):
             states.append(h_b)
 
         out = rmsnorm(prev_out) * self.final_norm_weight
-        return (
-            out,
-            torch.stack(histories),
-            torch.stack(states)
-        )
+        return (out, torch.stack(histories), torch.stack(states))
 
 
 def mamba_from_state_dict(state_dict: dict[str, torch.Tensor]) -> Mamba:

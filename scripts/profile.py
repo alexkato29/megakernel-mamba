@@ -1,6 +1,7 @@
 import sys
 from datetime import datetime
 from pathlib import Path
+from time import perf_counter_ns
 
 import modal
 
@@ -26,7 +27,6 @@ def run_tokens(tokens: int, warmup: int) -> None:
         tokens: How many timed tokens.
         warmup: How many untimed tokens run first.
     """
-    import time
 
     import torch
 
@@ -57,10 +57,10 @@ def run_tokens(tokens: int, warmup: int) -> None:
     inputs = torch.randn(warmup + tokens, d_model)
 
     def step(t: int) -> int:
-        start = time.perf_counter_ns()
+        start = perf_counter_ns()
         model.forward(inputs[t].cuda(), hist, h, out)
         out.cpu()
-        return time.perf_counter_ns() - start
+        return perf_counter_ns() - start
 
     for t in range(warmup):
         step(t)

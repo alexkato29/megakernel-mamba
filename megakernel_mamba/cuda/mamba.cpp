@@ -9,7 +9,7 @@ Mamba::Mamba(torch::Tensor input_norm, torch::Tensor W_in, torch::Tensor W_conv,
       a(a), dt_bias(dt_bias), d(d), rms_weight(rms_weight), W_out(W_out),
       final_norm_weight(final_norm_weight) {
     layers = W_in.size(0);
-    d_model = W_in.size(2);
+    const int d_model = W_in.size(2);
     d_inner = W_out.size(2);
     d_xbc = W_conv.size(1);
     d_state = (d_xbc - d_inner) / 2;

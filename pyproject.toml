@@ -9,6 +9,15 @@ dependencies = [
 [tool.pytest.ini_options]
 pythonpath = ["."]
 
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "ANN"]
+
+[tool.pyright]
+include = ["megakernel_mamba", "scripts", "tests"]
+venvPath = "."
+venv = ".venv"
+typeCheckingMode = "standard"
+
 [dependency-groups]
 dev = [
     "modal>=1.6.4",
