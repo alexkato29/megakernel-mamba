@@ -1,15 +1,7 @@
 #include "api.h"
+#include "ops.h"
 
 constexpr int THREADS = 256;
-
-__device__ float dot_row(const float* v, const float* W, const int row,
-                         const int cols) {
-    float sum = 0.0f;
-    for (int i = 0; i < cols; i++) {
-        sum += W[row * cols + i] * v[i];
-    }
-    return sum;
-}
 
 __global__ void gemv_kernel(const float* v, const float* W, float* out, const int rows,
                             const int cols) {

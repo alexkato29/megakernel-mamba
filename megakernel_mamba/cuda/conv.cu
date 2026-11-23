@@ -1,21 +1,7 @@
 #include "api.h"
-#include "helpers.h"
+#include "ops.h"
 
 constexpr int THREADS = 256;
-
-__device__ void conv_single_channel(const float* x, float* hist, const float* W,
-                                    const float* bias, float* out, const int c) {
-    float sum = bias[c];
-    for (int offset = 0; offset < 3; offset++)
-        sum += hist[c * 3 + offset] * W[c * 4 + offset];
-    sum += x[c] * W[c * 4 + 3];
-
-    out[c] = silu(sum);
-
-    hist[c * 3 + 0] = hist[c * 3 + 1];
-    hist[c * 3 + 1] = hist[c * 3 + 2];
-    hist[c * 3 + 2] = x[c];
-}
 
 __global__ void conv_step_kernel(const float* x, float* hist, const float* W,
                                  const float* bias, float* out, const int channels) {
