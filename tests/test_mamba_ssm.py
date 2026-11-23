@@ -18,6 +18,11 @@ TOKENS = 20
 VOCAB = 16
 EXPAND = 2
 
+CHECKPOINT = "state-spaces/mamba2-130m"
+CHECKPOINT_LAYERS = 24
+CHECKPOINT_D_MODEL = 768
+CHECKPOINT_D_STATE = 128
+
 SHAPES = pytest.mark.parametrize(
     ("layers", "d_model", "d_state", "headdim"),
     [(2, 15, 7, 5), (3, 128, 16, 1), (2, 129, 5, 258), (24, 768, 128, 64)],
@@ -68,6 +73,23 @@ def random_state(
     hist = torch.randn(layers, d_inner + 2 * d_state, 3, generator=rng).cuda()
     H = torch.randn(layers, d_inner, d_state, generator=rng).cuda()
     return hist, H
+
+
+def zero_checkpoint_state() -> tuple[torch.Tensor, torch.Tensor]:
+    d_inner = EXPAND * CHECKPOINT_D_MODEL
+    conv_dim = d_inner + 2 * CHECKPOINT_D_STATE
+    hist = torch.zeros(CHECKPOINT_LAYERS, conv_dim, 3, device="cuda")
+    H = torch.zeros(CHECKPOINT_LAYERS, d_inner, CHECKPOINT_D_STATE, device="cuda")
+    return hist, H
+
+
+@pytest.fixture(scope="module")
+def checkpoint() -> MambaSSM:
+    """Downloads mamba2-130m once and loads it into mamba_ssm on the GPU."""
+    mamba_ssm_model = mamba_ssm.MambaLMHeadModel.from_pretrained(
+        CHECKPOINT, device="cuda"
+    )
+    return cast(MambaSSM, mamba_ssm_model.eval())
 
 
 def mamba_ssm_outputs(
@@ -126,6 +148,39 @@ def test_cuda_matches_mamba_ssm_over_tokens(
     ids = torch.randint(VOCAB, (TOKENS,), generator=rng).cuda()
     expected = mamba_ssm_outputs(mamba_ssm_model, ids, hist, H)
     outs = torch.empty(TOKENS, d_model, device="cuda")
+
+    for token, i in enumerate(ids):
+        model.forward(embedding[i], hist, H, outs[token])
+
+    torch.testing.assert_close(outs, expected, rtol=RTOL, atol=ATOL)
+
+
+def test_reference_matches_mamba_ssm_on_checkpoint(
+    checkpoint: MambaSSM, rng: torch.Generator
+) -> None:
+    reference, embedding = reference_and_embedding(checkpoint)
+    hist, H = zero_checkpoint_state()
+    ids = torch.randint(len(embedding), (TOKENS,), generator=rng).cuda()
+    expected = mamba_ssm_outputs(checkpoint, ids, hist, H)
+    hist, H = hist[:, None], H[:, None]
+
+    outs = []
+    for i in ids:
+        out, hist, H = reference(embedding[i][None], hist, H)
+        outs.append(out)
+
+    torch.testing.assert_close(torch.cat(outs), expected, rtol=RTOL, atol=ATOL)
+
+
+def test_cuda_matches_mamba_ssm_on_checkpoint(
+    checkpoint: MambaSSM, rng: torch.Generator
+) -> None:
+    reference, embedding = reference_and_embedding(checkpoint)
+    model = mamba(reference)
+    hist, H = zero_checkpoint_state()
+    ids = torch.randint(len(embedding), (TOKENS,), generator=rng).cuda()
+    expected = mamba_ssm_outputs(checkpoint, ids, hist, H)
+    outs = torch.empty(TOKENS, CHECKPOINT_D_MODEL, device="cuda")
 
     for token, i in enumerate(ids):
         model.forward(embedding[i], hist, H, outs[token])

@@ -32,7 +32,7 @@ def run_tokens(tokens: int, warmup: int) -> None:
 
     from megakernel_mamba.cuda import extension
 
-    # mamba2-130m's shapes, so timings match the real model without downloading it.
+    # mamba2-130m's shapes, so timings match the real model without downloading it
     layers, d_model, d_inner, d_state, heads = 24, 768, 1536, 128, 24
     d_xbc = d_inner + 2 * d_state
 

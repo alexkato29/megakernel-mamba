@@ -22,17 +22,24 @@ app = modal.App("mamba-tests", image=image)
 
 
 @app.function(gpu="B200", timeout=1800)
-def run_pytest(args: str) -> None:
+def run_pytest(args: list[str]) -> None:
     """Runs pytest on a B200 with the package and tests mounted.
 
     Args:
-        args: Arguments for pytest, space separated.
+        args: Arguments for pytest.
     """
     import subprocess
 
-    subprocess.run(["python", "-m", "pytest", *args.split()], cwd="/root", check=True)
+    subprocess.run(["python", "-m", "pytest", *args], cwd="/root", check=True)
 
 
 @app.local_entrypoint()
-def main(args: str = "-q tests") -> None:
-    run_pytest.remote(args)
+def main(args: str = "-q tests", skip_checkpoint: bool = False) -> None:
+    """Runs the tests on Modal.
+
+    Args:
+        args: Arguments for pytest, space separated.
+        skip_checkpoint: Leaves out any tests that download mamba weight checkpoints.
+    """
+    skip = ["-k", "not checkpoint"] if skip_checkpoint else []
+    run_pytest.remote([*args.split(), *skip])
