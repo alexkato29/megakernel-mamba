@@ -3,10 +3,18 @@ from pathlib import Path
 import modal
 
 REPO = Path(__file__).parent.parent
+MAMBA_SSM = (
+    "git+https://github.com/state-spaces/mamba@e9594ce1c732d97440f0332fdc43170a2294dbfa"
+)
 
 image = (
     modal.Image.from_registry("nvidia/cuda:13.2.1-devel-ubuntu24.04", add_python="3.12")
-    .pip_install("torch==2.15.0", "ninja", "pytest")
+    .apt_install("git")
+    .pip_install("torch==2.15.0", "setuptools", "ninja", "pytest")
+    .run_commands(
+        f"pip install --no-build-isolation {MAMBA_SSM}",
+        "pip uninstall -y tilelang",
+    )
     .add_local_dir(REPO / "megakernel_mamba", remote_path="/root/megakernel_mamba")
     .add_local_dir(REPO / "tests", remote_path="/root/tests")
 )

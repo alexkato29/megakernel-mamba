@@ -2,6 +2,7 @@
 #include "mamba.h"
 
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
+    m.doc() = "Mamba-2 kernels. All tensors must be contiguous float32 on the GPU.";
     m.def("gemv", &gemv, "out = W @ v (CUDA)", py::arg("v"), py::arg("W"),
           py::arg("out"));
     m.def("rmsnorm", &rmsnorm, "out = v / sqrt(mean(v^2) + 1e-5) * w (CUDA)",

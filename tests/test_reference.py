@@ -35,6 +35,9 @@ H2 = torch.tensor(
 )
 
 EPS = 1e-5
+RTOL = 1e-5
+ATOL = 1e-8
+BATCH_ATOL = 1e-6
 
 
 CONV_WEIGHTS = torch.zeros(1, 4)
@@ -60,26 +63,26 @@ def make_block(
     )
 
 
-def test_update_state() -> None:
+def test_update_state_matches_hand_computed_values() -> None:
     block = make_block()
 
     y1, h1 = block._update_state(X[:1], DT_RAW[:1], B[None], H0[None], C[None])
 
-    torch.testing.assert_close(y1, Y1[None])
-    torch.testing.assert_close(h1, H1[None])
+    torch.testing.assert_close(y1, Y1[None], rtol=RTOL, atol=ATOL)
+    torch.testing.assert_close(h1, H1[None], rtol=RTOL, atol=ATOL)
 
 
-def test_update_state_two_tokens() -> None:
+def test_update_state_carries_state_to_second_token() -> None:
     block = make_block()
 
     _, h1 = block._update_state(X[:1], DT_RAW[:1], B[None], H0[None], C[None])
     y2, h2 = block._update_state(X[1:], DT_RAW[1:], B[None], h1, C[None])
 
-    torch.testing.assert_close(y2, Y2[None])
-    torch.testing.assert_close(h2, H2[None])
+    torch.testing.assert_close(y2, Y2[None], rtol=RTOL, atol=ATOL)
+    torch.testing.assert_close(h2, H2[None], rtol=RTOL, atol=ATOL)
 
 
-def test_gate_rmsnorm_hand_computed() -> None:
+def test_gated_rmsnorm_matches_hand_computed_values() -> None:
     y = torch.tensor([0.15, -0.2, 7.0, 9.0])
     z = torch.tensor([20.0, 20.0, 0.0, 0.0])
     block = make_block(rms_weight=torch.tensor([10.0, 0.5, 3.0, 4.0]))
@@ -87,25 +90,27 @@ def test_gate_rmsnorm_hand_computed() -> None:
     rms = math.sqrt((9 + 16 + 0 + 0) / 4 + EPS)
     expected = torch.tensor([3 / rms * 10.0, -4 / rms * 0.5, 0.0, 0.0])
 
-    torch.testing.assert_close(block._gated_rmsnorm(y, z), expected)
+    result = block._gated_rmsnorm(y, z)
+
+    torch.testing.assert_close(result, expected, rtol=RTOL, atol=ATOL)
 
 
-def test_gate_rmsnorm_matches_scalar_math() -> None:
+def test_gated_rmsnorm_matches_scalar_math() -> None:
     y = [0.004, -0.002, 0.001, 0.003]
     z = [1.0, -1.0, 0.5, 2.0]
     weight = [1.0, 2.0, -1.0, 0.5]
     block = make_block(rms_weight=torch.tensor(weight))
 
-    gated = [y_i * z_i / (1 + math.exp(-z_i)) for y_i, z_i in zip(y, z)]
+    gated = [y_i * z_i / (1 + math.exp(-z_i)) for y_i, z_i in zip(y, z, strict=True)]
     rms = math.sqrt(sum(g * g for g in gated) / len(gated) + EPS)
-    expected = torch.tensor([g / rms * w for g, w in zip(gated, weight)])
+    expected = torch.tensor([g / rms * w for g, w in zip(gated, weight, strict=True)])
 
     result = block._gated_rmsnorm(torch.tensor(y), torch.tensor(z))
 
-    torch.testing.assert_close(result, expected, rtol=1e-5, atol=1e-8)
+    torch.testing.assert_close(result, expected, rtol=RTOL, atol=ATOL)
 
 
-def test_conv_step_ordering_and_depthwise() -> None:
+def test_conv_step_weights_oldest_first_per_channel() -> None:
     history = torch.tensor(
         [
             [2.0, 3.0, 4.0],
@@ -135,11 +140,11 @@ def test_conv_step_ordering_and_depthwise() -> None:
             [1.0, 1.0, 2.0],
         ]
     )
-    torch.testing.assert_close(out, expected_out)
-    torch.testing.assert_close(new_history, expected_history)
+    torch.testing.assert_close(out, expected_out, rtol=RTOL, atol=ATOL)
+    assert torch.equal(new_history, expected_history)
 
 
-def test_conv_step_from_zero_state() -> None:
+def test_conv_step_fills_history_from_zeros() -> None:
     history = torch.zeros(1, 3)
     block = make_block(conv_weights=torch.tensor([[1000.0, 100.0, 10.0, 1.0]]))
 
@@ -149,8 +154,8 @@ def test_conv_step_from_zero_state() -> None:
         outs.append(out)
 
     expected = silu(torch.tensor([1.0, 12.0, 123.0, 1234.0, 2345.0]))
-    torch.testing.assert_close(torch.cat(outs), expected)
-    torch.testing.assert_close(history, torch.tensor([[3.0, 4.0, 5.0]]))
+    torch.testing.assert_close(torch.cat(outs), expected, rtol=RTOL, atol=ATOL)
+    assert torch.equal(history, torch.tensor([[3.0, 4.0, 5.0]]))
 
 
 def pattern(shape: tuple[int, ...], freq: float) -> torch.Tensor:
@@ -177,108 +182,6 @@ def make_pattern_block(
     )
 
 
-def test_step_matches_reference_values() -> None:
-    block = make_pattern_block()
-    u = pattern((2, D_MODEL), 2.9)
-    history = torch.zeros(1, CONV_DIM, 3)
-    h = torch.zeros(1, D_INNER, D_STATE)
-
-    out1, history, h = block.step(u[:1], history, h)
-    out2, history, h = block.step(u[1:], history, h)
-
-    expected_out1 = torch.tensor([[1.76352484, -0.60609033]])
-    expected_out2 = torch.tensor([[-1.63819513, 0.68680759]])
-    expected_h = torch.tensor(
-        [
-            [
-                [-0.03248979, -0.02191339, 0.02701151],
-                [-0.15406499, -0.10222323, 0.13047989],
-                [-0.15481307, -0.11748290, 0.11020005],
-                [0.02404425, 0.01780508, -0.01774056],
-            ]
-        ]
-    )
-    torch.testing.assert_close(out1, expected_out1, rtol=1e-4, atol=1e-5)
-    torch.testing.assert_close(out2, expected_out2, rtol=1e-4, atol=1e-5)
-    torch.testing.assert_close(h, expected_h, rtol=1e-4, atol=1e-5)
-
-
-def test_step_two_sequences() -> None:
-    block = make_pattern_block()
-    u = torch.stack([pattern((2, D_MODEL), 2.9), pattern((2, D_MODEL), 3.7)])
-    history = torch.zeros(2, CONV_DIM, 3)
-    h = torch.zeros(2, D_INNER, D_STATE)
-
-    out1, history, h = block.step(u[:, 0], history, h)
-    out2, history, h = block.step(u[:, 1], history, h)
-
-    expected_out1 = torch.tensor(
-        [
-            [1.76352484, -0.60609033],
-            [2.38093357, -0.84762543],
-        ]
-    )
-    expected_out2 = torch.tensor(
-        [
-            [-1.63819513, 0.68680759],
-            [2.14492366, -0.61493941],
-        ]
-    )
-    expected_h = torch.tensor(
-        [
-            [
-                [-0.03248979, -0.02191339, 0.02701151],
-                [-0.15406499, -0.10222323, 0.13047989],
-                [-0.15481307, -0.11748290, 0.11020005],
-                [0.02404425, 0.01780508, -0.01774056],
-            ],
-            [
-                [-0.05056422, 0.01076594, 0.00715437],
-                [-0.18101544, 0.02948148, 0.03913718],
-                [-0.07379086, 0.02400427, -0.00193994],
-                [0.06876869, -0.02262919, 0.00219403],
-            ],
-        ]
-    )
-    torch.testing.assert_close(out1, expected_out1, rtol=1e-4, atol=1e-5)
-    torch.testing.assert_close(out2, expected_out2, rtol=1e-4, atol=1e-5)
-    torch.testing.assert_close(h, expected_h, rtol=1e-4, atol=1e-5)
-
-
-def test_step_small_and_zero_input() -> None:
-    block = make_pattern_block()
-    u = torch.stack([1e-3 * pattern((D_MODEL,), 2.9), torch.zeros(D_MODEL)])
-    history = torch.zeros(2, CONV_DIM, 3)
-    h = torch.zeros(2, D_INNER, D_STATE)
-
-    out, history, h = block.step(u, history, h)
-
-    expected_out = torch.tensor(
-        [
-            [0.35636473, -0.16119262],
-            [0.0, 0.0],
-        ]
-    )
-    expected_h = torch.tensor(
-        [
-            [
-                [-0.03908971, -0.02580466, 0.05252887],
-                [-0.16821805, -0.11104739, 0.22605194],
-                [-0.12657135, -0.08355475, 0.17008697],
-                [0.06018929, 0.03973333, -0.08088256],
-            ],
-            [
-                [-0.03881353, -0.02587524, 0.05348757],
-                [-0.16438285, -0.10958667, 0.22653028],
-                [-0.12959681, -0.08639639, 0.17859286],
-                [0.05808318, 0.03872145, -0.08004242],
-            ],
-        ]
-    )
-    torch.testing.assert_close(out, expected_out, rtol=1e-4, atol=1e-5)
-    torch.testing.assert_close(h, expected_h, rtol=1e-4, atol=1e-5)
-
-
 def test_model_dead_blocks_leave_input_for_final_norm() -> None:
     dead = torch.zeros(D_MODEL, D_INNER)
     blocks = [make_pattern_block(W_out=dead), make_pattern_block(0.4, dead)]
@@ -297,86 +200,9 @@ def test_model_dead_blocks_leave_input_for_final_norm() -> None:
             [0.0, -2 / rms[2] * 0.5],
         ]
     )
-    torch.testing.assert_close(out, expected)
+    torch.testing.assert_close(out, expected, rtol=RTOL, atol=ATOL)
     assert history.shape == (2, 3, CONV_DIM, 3)
     assert h.shape == (2, 3, D_INNER, D_STATE)
-
-
-def test_model_two_blocks_three_sequences() -> None:
-    blocks = [make_pattern_block(), make_pattern_block(0.4)]
-    model = Mamba(pattern((D_MODEL,), 4.3), blocks)
-    u = torch.stack([pattern((2, D_MODEL), freq) for freq in [2.9, 3.7, 5.3]])
-    u0 = u.clone()
-    history0 = torch.zeros(2, 3, CONV_DIM, 3)
-    h0 = torch.zeros(2, 3, D_INNER, D_STATE)
-
-    out1, history, h = model(u[:, 0], history0, h0)
-    out2, history, h = model(u[:, 1], history, h)
-
-    expected_out1 = torch.tensor(
-        [
-            [0.34986835, 0.76865696],
-            [0.32053646, 0.90175922],
-            [0.32675905, 0.87614419],
-        ]
-    )
-    expected_out2 = torch.tensor(
-        [
-            [-0.29607339, -0.99182272],
-            [0.35007787, 0.76757962],
-            [-0.34251208, -0.80522870],
-        ]
-    )
-    expected_h = torch.tensor(
-        [
-            [
-                [
-                    [-0.03248979, -0.02191339, 0.02701151],
-                    [-0.15406499, -0.10222323, 0.13047989],
-                    [-0.15481307, -0.11748290, 0.11020005],
-                    [0.02404425, 0.01780508, -0.01774056],
-                ],
-                [
-                    [-0.05056422, 0.01076594, 0.00715437],
-                    [-0.18101544, 0.02948148, 0.03913718],
-                    [-0.07379086, 0.02400427, -0.00193994],
-                    [0.06876869, -0.02262919, 0.00219403],
-                ],
-                [
-                    [-0.05997536, -0.01576653, 0.04666672],
-                    [-0.17683924, -0.05052373, 0.14614761],
-                    [-0.16532001, -0.03856361, 0.11826255],
-                    [0.06048378, 0.01437789, -0.04383738],
-                ],
-            ],
-            [
-                [
-                    [0.00826775, 0.06156803, 0.00905934],
-                    [0.04760566, 0.33852117, 0.00867478],
-                    [-0.01936811, -0.12457637, 0.03223926],
-                    [-0.02818004, -0.19141382, 0.01927323],
-                ],
-                [
-                    [0.03434893, 0.02072863, 0.05573779],
-                    [0.05648256, 0.04802647, 0.11110716],
-                    [0.13244467, 0.01417504, 0.12316600],
-                    [-0.05925091, -0.00788484, -0.05725372],
-                ],
-                [
-                    [0.02929302, 0.18192949, 0.00757776],
-                    [0.04433633, 0.28187787, 0.03639277],
-                    [0.00414433, 0.02878838, 0.01272981],
-                    [-0.02615343, -0.16085990, -0.00076103],
-                ],
-            ],
-        ]
-    )
-    torch.testing.assert_close(out1, expected_out1, rtol=1e-4, atol=1e-5)
-    torch.testing.assert_close(out2, expected_out2, rtol=1e-4, atol=1e-5)
-    torch.testing.assert_close(h, expected_h, rtol=1e-4, atol=1e-5)
-    torch.testing.assert_close(history0, torch.zeros(2, 3, CONV_DIM, 3))
-    torch.testing.assert_close(h0, torch.zeros(2, 3, D_INNER, D_STATE))
-    torch.testing.assert_close(u, u0)
 
 
 def test_mamba_from_state_dict_matches_direct_construction() -> None:
@@ -396,7 +222,9 @@ def test_mamba_from_state_dict_matches_direct_construction() -> None:
             ),
             layer + "mixer.out_proj.weight": pattern((D_MODEL, D_INNER), 0.5 + offset),
         }
-    direct = Mamba(pattern((D_MODEL,), 4.3), [make_pattern_block(), make_pattern_block(0.4)])
+    direct = Mamba(
+        pattern((D_MODEL,), 4.3), [make_pattern_block(), make_pattern_block(0.4)]
+    )
     u = pattern((3, D_MODEL), 2.9)
     history = torch.zeros(2, 3, CONV_DIM, 3)
     h = torch.zeros(2, 3, D_INNER, D_STATE)
@@ -404,5 +232,82 @@ def test_mamba_from_state_dict_matches_direct_construction() -> None:
     loaded = mamba_from_state_dict(state_dict)
 
     assert len(loaded.blocks) == 2
-    for got, expected in zip(loaded(u, history, h), direct(u, history, h)):
-        torch.testing.assert_close(got, expected)
+    for got, expected in zip(loaded(u, history, h), direct(u, history, h), strict=True):
+        assert torch.equal(got, expected)
+
+
+def make_model() -> Mamba:
+    return Mamba(
+        pattern((D_MODEL,), 4.3), [make_pattern_block(), make_pattern_block(0.4)]
+    )
+
+
+def random_inputs(
+    rng: torch.Generator, *leading: int
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    u = torch.randn(leading[-1], D_MODEL, generator=rng)
+    history = torch.randn(*leading, CONV_DIM, 3, generator=rng)
+    h = torch.randn(*leading, D_INNER, D_STATE, generator=rng)
+    return u, history, h
+
+
+def test_step_zero_input_gives_zero_output(rng: torch.Generator) -> None:
+    block = make_pattern_block()
+    _, history, h = random_inputs(rng, 1)
+
+    out, _, _ = block.step(torch.zeros(1, D_MODEL), history, h)
+
+    assert torch.equal(out, torch.zeros(1, D_MODEL))
+
+
+def test_step_sequences_in_a_batch_do_not_affect_each_other(
+    rng: torch.Generator,
+) -> None:
+    block = make_pattern_block()
+    u, history, h = random_inputs(rng, 3)
+
+    batched = block.step(u, history, h)
+
+    for n in range(3):
+        alone = block.step(u[n : n + 1], history[n : n + 1], h[n : n + 1])
+        for got, expected in zip(batched, alone, strict=True):
+            torch.testing.assert_close(
+                got[n : n + 1], expected, rtol=RTOL, atol=BATCH_ATOL
+            )
+
+
+def test_step_leaves_arguments_unchanged(rng: torch.Generator) -> None:
+    block = make_pattern_block()
+    u, history, h = random_inputs(rng, 3)
+    before = u.clone(), history.clone(), h.clone()
+
+    block.step(u, history, h)
+
+    for after, original in zip((u, history, h), before, strict=True):
+        assert torch.equal(after, original)
+
+
+def test_model_sequences_in_a_batch_do_not_affect_each_other(
+    rng: torch.Generator,
+) -> None:
+    model = make_model()
+    u, history, h = random_inputs(rng, 2, 3)
+
+    out, new_history, new_h = model(u, history, h)
+
+    for n in range(3):
+        alone = model(u[n : n + 1], history[:, n : n + 1], h[:, n : n + 1])
+        batched = out[n : n + 1], new_history[:, n : n + 1], new_h[:, n : n + 1]
+        for got, expected in zip(batched, alone, strict=True):
+            torch.testing.assert_close(got, expected, rtol=RTOL, atol=BATCH_ATOL)
+
+
+def test_model_leaves_arguments_unchanged(rng: torch.Generator) -> None:
+    model = make_model()
+    u, history, h = random_inputs(rng, 2, 3)
+    before = u.clone(), history.clone(), h.clone()
+
+    model(u, history, h)
+
+    for after, original in zip((u, history, h), before, strict=True):
+        assert torch.equal(after, original)

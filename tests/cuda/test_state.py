@@ -10,6 +10,11 @@ from megakernel_mamba.reference import MambaBlock
 
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")
 
+RTOL = 1e-4
+ATOL = 1e-5
+ROUNDING = 1e-5
+HAND_RTOL = 1e-6
+
 
 def reference(
     x: torch.Tensor,
@@ -49,7 +54,7 @@ def run(
     return out
 
 
-def test_state_update_hand_table() -> None:
+def test_state_update_matches_hand_computed_values() -> None:
     x = torch.tensor([2.0]).cuda()
     zero = torch.zeros(1).cuda()
     b = torch.tensor([1.0, 3.0]).cuda()
@@ -57,63 +62,113 @@ def test_state_update_hand_table() -> None:
     H = torch.tensor([[4.0, 8.0]]).cuda()
     a = torch.tensor([-1.0]).cuda()
     d = torch.tensor([0.5]).cuda()
-    out = run(x, zero, b, c, H, a, zero, d)
     ln2 = math.log(2)
-    expected_H = [2 + 2 * ln2, 4 + 6 * ln2]
-    assert H[0].tolist() == pytest.approx(expected_H, rel=1e-6)
-    expected_out = 10 * expected_H[0] + 100 * expected_H[1] + 1
-    assert out.tolist() == pytest.approx([expected_out], rel=1e-6)
+    expected_H = torch.tensor([[2 + 2 * ln2, 4 + 6 * ln2]])
+    expected_out = 10 * expected_H[0, :1] + 100 * expected_H[0, 1:] + 1
+
+    out = run(x, zero, b, c, H, a, zero, d)
+
+    torch.testing.assert_close(H.cpu(), expected_H, rtol=HAND_RTOL, atol=0)
+    torch.testing.assert_close(out.cpu(), expected_out, rtol=HAND_RTOL, atol=0)
 
 
 @pytest.mark.parametrize(
     ("heads", "channels", "states"),
-    [(24, 1536, 128), (3, 300, 7), (300, 600, 5)],
-    ids=["real", "head-across-blocks", "more-heads-than-one-block"],
+    [
+        (24, 1536, 128),
+        (3, 300, 7),
+        (300, 600, 5),
+        (1, 1, 1),
+        (1, 300, 7),
+        (5, 255, 4),
+        (4, 256, 4),
+        (257, 257, 3),
+        (100, 100_000, 4),
+    ],
+    ids=[
+        "real",
+        "head-across-blocks",
+        "more-heads-than-one-block",
+        "one-channel",
+        "one-head",
+        "255-channels",
+        "256-channels",
+        "one-channel-per-head",
+        "large",
+    ],
 )
 def test_state_update_matches_reference_over_tokens(
-    heads: int, channels: int, states: int
+    heads: int, channels: int, states: int, rng: torch.Generator
 ) -> None:
-    torch.manual_seed(0)
-    a = -torch.exp(torch.randn(heads, device="cuda"))
-    dt_bias, d = torch.randn(2, heads, device="cuda")
-    H = torch.randn(channels, states, device="cuda")
+    a = -torch.exp(torch.randn(heads, generator=rng).cuda())
+    dt_bias, d = torch.randn(2, heads, generator=rng).cuda()
+    H = torch.randn(channels, states, generator=rng).cuda()
+
     for _ in range(5):
-        x = torch.randn(channels, device="cuda")
-        dt_raw = torch.randn(heads, device="cuda")
-        b, c = torch.randn(2, states, device="cuda")
+        x = torch.randn(channels, generator=rng).cuda()
+        dt_raw = torch.randn(heads, generator=rng).cuda()
+        b, c = torch.randn(2, states, generator=rng).cuda()
         expected_out, expected_H = reference(x, dt_raw, b, c, H, a, dt_bias, d)
+
         out = run(x, dt_raw, b, c, H, a, dt_bias, d)
-        torch.testing.assert_close(H, expected_H, rtol=1e-4, atol=1e-5)
-        bound = 1e-5 * (expected_H.abs() @ c.abs() + 1)
+
+        torch.testing.assert_close(H, expected_H, rtol=RTOL, atol=ATOL)
+        bound = ROUNDING * (expected_H.abs() @ c.abs() + 1)
         assert ((out - expected_out).abs() <= bound).all()
 
 
-def test_state_update_softplus_at_large_inputs() -> None:
+def test_state_update_softplus_does_not_overflow_at_large_inputs() -> None:
     x = torch.tensor([0.0, 1.0]).cuda()
     dt_raw = torch.tensor([100.0, -100.0]).cuda()
     one = torch.ones(1).cuda()
     H = torch.tensor([[2.0], [2.0]]).cuda()
     a = torch.tensor([-0.01, -1.0]).cuda()
     zeros = torch.zeros(2).cuda()
+    expected = torch.tensor([2 * math.exp(-1), 2.0])
+
     out = run(x, dt_raw, one, one, H, a, zeros, zeros)
-    assert out.tolist() == pytest.approx([2 * math.exp(-1), 2.0], rel=1e-6)
+
+    torch.testing.assert_close(out.cpu(), expected, rtol=HAND_RTOL, atol=0)
 
 
-def test_state_update_writes_only_its_channels() -> None:
-    heads, channels, states = 3, 300, 7
-    torch.manual_seed(0)
+@pytest.mark.parametrize(
+    ("heads", "channels"),
+    [(1, 1), (5, 255), (4, 256), (257, 257), (24, 1536), (100, 100_000)],
+)
+def test_state_update_writes_only_its_channels(
+    heads: int, channels: int, rng: torch.Generator
+) -> None:
+    states = 7
     out = torch.full((channels + 512,), -7.0).cuda()
     H = torch.full((channels + 512, states), -7.0).cuda()
+
     extension().state_update(
-        torch.randn(channels, device="cuda"),
-        torch.randn(heads, device="cuda"),
-        torch.randn(states, device="cuda"),
-        torch.randn(states, device="cuda"),
+        torch.randn(channels, generator=rng).cuda(),
+        torch.randn(heads, generator=rng).cuda(),
+        torch.randn(states, generator=rng).cuda(),
+        torch.randn(states, generator=rng).cuda(),
         H[:channels],
         -torch.ones(heads, device="cuda"),
-        torch.randn(heads, device="cuda"),
-        torch.randn(heads, device="cuda"),
+        torch.randn(heads, generator=rng).cuda(),
+        torch.randn(heads, generator=rng).cuda(),
         out[:channels],
     )
+
     assert (out[channels:] == -7.0).all()
     assert (H[channels:] == -7.0).all()
+
+
+def test_state_update_leaves_inputs_unchanged(rng: torch.Generator) -> None:
+    heads, channels, states = 3, 300, 7
+    x = torch.randn(channels, generator=rng).cuda()
+    dt_raw, dt_bias, d = torch.randn(3, heads, generator=rng).cuda()
+    b, c = torch.randn(2, states, generator=rng).cuda()
+    H = torch.randn(channels, states, generator=rng).cuda()
+    a = -torch.exp(torch.randn(heads, generator=rng)).cuda()
+    inputs = [x, dt_raw, b, c, a, dt_bias, d]
+    before = [t.clone() for t in inputs]
+
+    run(x, dt_raw, b, c, H, a, dt_bias, d)
+
+    for after, original in zip(inputs, before, strict=True):
+        assert torch.equal(after, original)
