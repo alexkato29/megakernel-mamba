@@ -1,0 +1,95 @@
+#include "api.h"
+#include "ops.h"
+
+constexpr int THREADS = 256;
+
+__global__ void gemv_kernel(const float* v, const float* W, float* out, const int rows,
+                            const int cols) {
+    const int row = blockIdx.x * blockDim.x + threadIdx.x;
+    if (row < rows) out[row] = dot_row(v, W, row, cols);
+}
+
+void gemv(torch::Tensor v, torch::Tensor W, torch::Tensor out) {
+    const int rows = W.size(0);
+    const int cols = W.size(1);
+    gemv_kernel<<<(rows + THREADS - 1) / THREADS, THREADS>>>(
+        v.data_ptr<float>(), W.data_ptr<float>(), out.data_ptr<float>(), rows, cols);
+}
+
+__global__ void rmsnorm_kernel(const float* v, const float* w, float* out,
+                               const int size) {
+    __shared__ float partials[THREADS];
+    __shared__ float scale;
+    rmsnorm_block(v, w, partials, &scale, out, size);
+}
+
+__global__ void gated_rmsnorm_kernel(const float* y, const float* z, const float* w,
+                                     float* out, const int size) {
+    __shared__ float partials[THREADS];
+    __shared__ float scale;
+    extern __shared__ float g[];
+    compute_gate(y, z, g, size);
+    rmsnorm_block(g, w, partials, &scale, out, size);
+}
+
+void rmsnorm(torch::Tensor v, torch::Tensor w, torch::Tensor out) {
+    rmsnorm_kernel<<<1, THREADS>>>(v.data_ptr<float>(), w.data_ptr<float>(),
+                                   out.data_ptr<float>(), v.size(0));
+}
+
+void gated_rmsnorm(torch::Tensor y, torch::Tensor z, torch::Tensor w,
+                   torch::Tensor out) {
+    const int size = y.size(0);
+    gated_rmsnorm_kernel<<<1, THREADS, size * sizeof(float)>>>(
+        y.data_ptr<float>(), z.data_ptr<float>(), w.data_ptr<float>(),
+        out.data_ptr<float>(), size);
+}
+
+__global__ void conv_step_kernel(const float* x, float* hist, const float* W,
+                                 const float* bias, float* out, const int channels) {
+    const int channel = blockIdx.x * blockDim.x + threadIdx.x;
+    if (channel < channels) conv_single_channel(x, hist, W, bias, out, channel);
+}
+
+void conv_step(torch::Tensor x, torch::Tensor hist, torch::Tensor W, torch::Tensor bias,
+               torch::Tensor out) {
+    const int channels = out.size(0);
+    conv_step_kernel<<<(channels + THREADS - 1) / THREADS, THREADS>>>(
+        x.data_ptr<float>(), hist.data_ptr<float>(), W.data_ptr<float>(),
+        bias.data_ptr<float>(), out.data_ptr<float>(), channels);
+}
+
+__global__ void update_state_kernel(const float* x, const float* dt_raw, const float* b,
+                                    const float* c, float* H, const float* a,
+                                    const float* dt_bias, const float* d, float* out,
+                                    const int nheads, const int nchannels,
+                                    const int nstates) {
+    const int channel = blockIdx.x * blockDim.x + threadIdx.x;
+    if (channel < nchannels)
+        update_single_state_channel(x, dt_raw, b, c, H, a, dt_bias, d, out, channel,
+                                    nheads, nchannels, nstates);
+}
+
+void state_update(torch::Tensor x, torch::Tensor dt_raw, torch::Tensor b,
+                  torch::Tensor c, torch::Tensor H, torch::Tensor a,
+                  torch::Tensor dt_bias, torch::Tensor d, torch::Tensor out) {
+    const int nheads = dt_raw.size(0);
+    const int nchannels = x.size(0);
+    const int nstates = H.size(1);
+    update_state_kernel<<<(nchannels + THREADS - 1) / THREADS, THREADS>>>(
+        x.data_ptr<float>(), dt_raw.data_ptr<float>(), b.data_ptr<float>(),
+        c.data_ptr<float>(), H.data_ptr<float>(), a.data_ptr<float>(),
+        dt_bias.data_ptr<float>(), d.data_ptr<float>(), out.data_ptr<float>(), nheads,
+        nchannels, nstates);
+}
+
+__global__ void add_kernel(const float* x, const float* y, float* out, const int size) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < size) out[i] = x[i] + y[i];
+}
+
+void add(torch::Tensor x, torch::Tensor y, torch::Tensor out) {
+    const int size = out.size(0);
+    add_kernel<<<(size + THREADS - 1) / THREADS, THREADS>>>(
+        x.data_ptr<float>(), y.data_ptr<float>(), out.data_ptr<float>(), size);
+}

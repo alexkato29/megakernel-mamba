@@ -1,7 +1,14 @@
 #pragma once
-#include "helpers.h"
+#include <cmath>
 
 constexpr float EPS = 1e-5f; // Taken directly from mamba_ssm
+
+__device__ inline float silu(const float x) { return x / (1.0f + expf(-x)); }
+
+__device__ inline float softplus(const float x) {
+    if (x > 20) return x;
+    return log1pf(expf(x));
+}
 
 __device__ inline float dot_row(const float* v, const float* W, const int row,
                                 const int cols) {
