@@ -1,5 +1,4 @@
 #include "mamba.h"
-#include "api.h"
 
 Mamba::Mamba(torch::Tensor input_norm, torch::Tensor W_in, torch::Tensor W_conv,
              torch::Tensor conv_biases, torch::Tensor a, torch::Tensor dt_bias,
@@ -22,13 +21,4 @@ Mamba::Mamba(torch::Tensor input_norm, torch::Tensor W_in, torch::Tensor W_conv,
     conv_out = vector(d_xbc);
     y = vector(d_inner);
     gated = vector(d_inner);
-}
-
-void Mamba::forward(torch::Tensor u, torch::Tensor hist, torch::Tensor H,
-                    torch::Tensor out) {
-    running.copy_(u);
-    for (int layer = 0; layer < layers; layer++) {
-        block_step(layer, running, hist[layer], H[layer]);
-    }
-    rmsnorm(running, final_norm_weight, out);
 }

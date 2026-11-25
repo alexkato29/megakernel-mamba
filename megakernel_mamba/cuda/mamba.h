@@ -11,7 +11,6 @@ struct Mamba {
           torch::Tensor conv_biases, torch::Tensor a, torch::Tensor dt_bias,
           torch::Tensor d, torch::Tensor rms_weight, torch::Tensor W_out,
           torch::Tensor final_norm_weight);
-    void block_step(int layer, torch::Tensor u, torch::Tensor hist, torch::Tensor H);
     void forward(torch::Tensor u, torch::Tensor hist, torch::Tensor H,
                  torch::Tensor out);
 };
