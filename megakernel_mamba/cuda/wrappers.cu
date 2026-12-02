@@ -5,14 +5,16 @@ constexpr int THREADS = 256;
 
 __global__ void gemv_kernel(const float* v, const float* W, float* out, const int rows,
                             const int cols) {
-    const int row = blockIdx.x * blockDim.x + threadIdx.x;
-    if (row < rows) out[row] = dot_row(v, W, row, cols);
+    const int offset = (threadIdx.x % 32) % THREADS_PER_GEMV_ROW;
+    const int row = (blockIdx.x * blockDim.x + threadIdx.x) / THREADS_PER_GEMV_ROW;
+    float row_sum = dot_row(v, W, row, rows, cols, offset);
+    if (row < rows && offset == 0) out[row] = row_sum;
 }
 
 void gemv(torch::Tensor v, torch::Tensor W, torch::Tensor out) {
     const int rows = W.size(0);
     const int cols = W.size(1);
-    gemv_kernel<<<(rows + THREADS - 1) / THREADS, THREADS>>>(
+    gemv_kernel<<<(rows * THREADS_PER_GEMV_ROW + THREADS - 1) / THREADS, THREADS>>>(
         v.data_ptr<float>(), W.data_ptr<float>(), out.data_ptr<float>(), rows, cols);
 }
 

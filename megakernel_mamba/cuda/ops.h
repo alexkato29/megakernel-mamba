@@ -1,7 +1,8 @@
 #pragma once
 #include <cmath>
 
-constexpr float EPS = 1e-5f; // Taken directly from mamba_ssm
+constexpr float EPS = 1e-5f;             // Taken directly from mamba_ssm
+constexpr int THREADS_PER_GEMV_ROW = 32; // In experiments, this performed the best.
 
 __device__ inline float silu(const float x) { return x / (1.0f + expf(-x)); }
 
@@ -10,13 +11,23 @@ __device__ inline float softplus(const float x) {
     return log1pf(expf(x));
 }
 
-__device__ inline float dot_row(const float* v, const float* W, const int row,
-                                const int cols) {
-    float sum = 0.0f;
-    for (int i = 0; i < cols; i++) {
-        sum += W[row * cols + i] * v[i];
+__device__ inline float reduce(float val) {
+    for (int d = 1; d < THREADS_PER_GEMV_ROW; d *= 2) {
+        val += __shfl_xor_sync(0xffffffff, val, d);
     }
-    return sum;
+    return val;
+}
+
+__device__ inline float dot_row(const float* v, const float* W, const int row,
+                                const int rows, const int cols, const int offset) {
+
+    float sum = 0.0f;
+    if (row < rows) {
+        for (int i = offset; i < cols; i += THREADS_PER_GEMV_ROW) {
+            sum += W[row * cols + i] * v[i];
+        }
+    }
+    return reduce(sum);
 }
 
 __device__ inline void compute_gate(const float* y, const float* z, float* g,
