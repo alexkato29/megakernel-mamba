@@ -55,6 +55,37 @@ def random_state(
 
 
 @SHAPES
+@pytest.mark.parametrize("position", ["first", "middle", "last"])
+def test_block_step_matches_reference_over_tokens(
+    position: str,
+    layers: int,
+    d_model: int,
+    d_inner: int,
+    d_state: int,
+    heads: int,
+    rng: torch.Generator,
+) -> None:
+    reference = random_model(layers, d_model, d_inner, d_state, heads, rng)
+    model = mamba(reference)
+    hist, H = random_state(layers, d_inner, d_state, rng)
+    layer = {"first": 0, "middle": layers // 2, "last": layers - 1}[position]
+    block = cast(MambaBlock, reference.blocks[layer])
+
+    for _ in range(3):
+        u = torch.randn(d_model, generator=rng).cuda()
+        block_out, expected_hist, expected_H = block.step(
+            u[None], hist[layer][None], H[layer][None]
+        )
+        running = u.clone()
+
+        model.block_step(layer, running, hist[layer], H[layer])
+
+        torch.testing.assert_close(running, u + block_out[0], rtol=RTOL, atol=ATOL)
+        torch.testing.assert_close(hist[layer], expected_hist[0], rtol=RTOL, atol=ATOL)
+        torch.testing.assert_close(H[layer], expected_H[0], rtol=RTOL, atol=ATOL)
+
+
+@SHAPES
 def test_forward_matches_reference_over_tokens(
     layers: int,
     d_model: int,
