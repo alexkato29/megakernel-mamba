@@ -5,10 +5,14 @@ constexpr int THREADS = 256;
 
 __global__ void gemv_kernel(const float* v, const float* W, float* out, const int rows,
                             const int cols) {
-    const int offset = (threadIdx.x % 32) % THREADS_PER_GEMV_ROW;
-    const int row = (blockIdx.x * blockDim.x + threadIdx.x) / THREADS_PER_GEMV_ROW;
-    float row_sum = dot_row(v, W, row, rows, cols, offset);
-    if (row < rows && offset == 0) out[row] = row_sum;
+    const int thread = blockIdx.x * blockDim.x + threadIdx.x;
+    const int row = thread / THREADS_PER_GEMV_ROW;
+    const int offset = thread % THREADS_PER_GEMV_ROW;
+    const bool valid = row < rows;
+
+    const float partial = valid ? dot_row(v, W, row, cols, offset) : 0.0f;
+    const float sum = reduce(partial, THREADS_PER_GEMV_ROW);
+    if (valid && offset == 0) out[row] = sum;
 }
 
 void gemv(torch::Tensor v, torch::Tensor W, torch::Tensor out) {
@@ -66,10 +70,17 @@ __global__ void update_state_kernel(const float* x, const float* dt_raw, const f
                                     const float* dt_bias, const float* d, float* out,
                                     const int nheads, const int nchannels,
                                     const int nstates) {
-    const int channel = blockIdx.x * blockDim.x + threadIdx.x;
-    if (channel < nchannels)
-        update_single_state_channel(x, dt_raw, b, c, H, a, dt_bias, d, out, channel,
-                                    nheads, nchannels, nstates);
+    const int thread = blockIdx.x * blockDim.x + threadIdx.x;
+    const int channel = thread / THREADS_PER_STATE_CHANNEL;
+    const int offset = thread % THREADS_PER_STATE_CHANNEL;
+    const int head = channel / (nchannels / nheads);
+    const bool valid = channel < nchannels;
+
+    const float partial = valid ? update_states(x, dt_raw, b, c, H, a, dt_bias, channel,
+                                                head, nstates, offset)
+                                : 0.0f;
+    const float sum = reduce(partial, THREADS_PER_STATE_CHANNEL);
+    if (valid && offset == 0) out[channel] = sum + d[head] * x[channel];
 }
 
 void state_update(torch::Tensor x, torch::Tensor dt_raw, torch::Tensor b,
@@ -78,7 +89,8 @@ void state_update(torch::Tensor x, torch::Tensor dt_raw, torch::Tensor b,
     const int nheads = dt_raw.size(0);
     const int nchannels = x.size(0);
     const int nstates = H.size(1);
-    update_state_kernel<<<(nchannels + THREADS - 1) / THREADS, THREADS>>>(
+    update_state_kernel<<<
+        (nchannels * THREADS_PER_STATE_CHANNEL + THREADS - 1) / THREADS, THREADS>>>(
         x.data_ptr<float>(), dt_raw.data_ptr<float>(), b.data_ptr<float>(),
         c.data_ptr<float>(), H.data_ptr<float>(), a.data_ptr<float>(),
         dt_bias.data_ptr<float>(), d.data_ptr<float>(), out.data_ptr<float>(), nheads,

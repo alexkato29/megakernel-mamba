@@ -2,7 +2,8 @@
 #include <cmath>
 
 constexpr float EPS = 1e-5f;             // Taken directly from mamba_ssm
-constexpr int THREADS_PER_GEMV_ROW = 32; // In experiments, this performed the best.
+constexpr int THREADS_PER_GEMV_ROW = 32; // In experiments, this performed the best
+constexpr int THREADS_PER_STATE_CHANNEL = 32;
 
 __device__ inline float silu(const float x) { return x / (1.0f + expf(-x)); }
 
@@ -11,23 +12,20 @@ __device__ inline float softplus(const float x) {
     return log1pf(expf(x));
 }
 
-__device__ inline float reduce(float val) {
-    for (int d = 1; d < THREADS_PER_GEMV_ROW; d *= 2) {
+__device__ inline float reduce(float val, const int threads) {
+    for (int d = 1; d < threads; d *= 2) {
         val += __shfl_xor_sync(0xffffffff, val, d);
     }
     return val;
 }
 
 __device__ inline float dot_row(const float* v, const float* W, const int row,
-                                const int rows, const int cols, const int offset) {
-
+                                const int cols, const int offset) {
     float sum = 0.0f;
-    if (row < rows) {
-        for (int i = offset; i < cols; i += THREADS_PER_GEMV_ROW) {
-            sum += W[row * cols + i] * v[i];
-        }
+    for (int i = offset; i < cols; i += THREADS_PER_GEMV_ROW) {
+        sum += W[row * cols + i] * v[i];
     }
-    return reduce(sum);
+    return sum;
 }
 
 __device__ inline void compute_gate(const float* y, const float* z, float* g,
@@ -77,22 +75,20 @@ __device__ inline void conv_single_channel(const float* x, float* hist, const fl
     hist[c * 3 + 2] = x[c];
 }
 
-__device__ inline void update_single_state_channel(
-    const float* x, const float* dt_raw, const float* b, const float* c, float* H,
-    const float* a, const float* dt_bias, const float* d, float* out, const int channel,
-    const int nheads, const int nchannels, const int nstates) {
-    const int head = channel / (nchannels / nheads);
-
+__device__ inline float update_states(const float* x, const float* dt_raw,
+                                      const float* b, const float* c, float* H,
+                                      const float* a, const float* dt_bias,
+                                      const int channel, const int head,
+                                      const int nstates, const int offset) {
     const float dt = softplus(dt_raw[head] + dt_bias[head]);
     const float decay = expf(dt * a[head]);
-    const float x_ch = x[channel];
+    const float input = dt * x[channel];
 
     float sum = 0.0f;
-    for (int state = 0; state < nstates; state++) {
-        const float H_cs = decay * H[channel * nstates + state] + dt * x_ch * b[state];
-        H[channel * nstates + state] = H_cs;
-        sum += H_cs * c[state];
+    for (int state = offset; state < nstates; state += THREADS_PER_STATE_CHANNEL) {
+        const float h = decay * H[channel * nstates + state] + input * b[state];
+        H[channel * nstates + state] = h;
+        sum += h * c[state];
     }
-
-    out[channel] = sum + d[head] * x_ch;
+    return sum;
 }

@@ -9,11 +9,14 @@ REPO = Path(__file__).parent.parent
 
 image = (
     modal.Image.from_registry("nvidia/cuda:13.2.1-devel-ubuntu24.04", add_python="3.12")
-    .apt_install("nsight-systems-2025.6.3")
+    .apt_install("nsight-systems-2025.6.3", "cuda-nsight-compute-13-2")
     .pip_install("torch==2.15.0", "ninja")
     .add_local_dir(REPO / "megakernel_mamba", remote_path="/root/megakernel_mamba")
 )
 app = modal.App("mamba-profile", image=image)
+
+KERNELS_PER_TOKEN = 24 * 7 + 1
+KERNEL_NAMES = "regex:^(gemv|rmsnorm|gated_rmsnorm|conv_step|update_state|add)_kernel"
 
 
 def run_tokens(tokens: int, warmup: int) -> None:
@@ -78,54 +81,90 @@ def run_tokens(tokens: int, warmup: int) -> None:
 
 
 @app.function(gpu="B200", timeout=1800)
-def run(tokens: int, warmup: int, nsys: bool) -> bytes | None:
-    """Runs the timed tokens on a B200, under Nsight Systems if asked.
+def run(tokens: int, warmup: int, tool: str | None) -> dict[str, bytes]:
+    """Runs the timed tokens on a B200, under a profiler if asked.
 
     Args:
         tokens: How many timed tokens.
         warmup: How many untimed tokens run first.
-        nsys: Whether to record a timeline of the timed tokens.
+        tool: "nsys" for a timeline of the timed tokens, "ncu" for counters on
+            the kernels of the first timed token, None for neither.
 
     Returns:
-        The contents of the .nsys-rep file, or None without nsys.
+        Report contents keyed by file suffix. Empty without a tool.
     """
     import subprocess
 
-    if not nsys:
+    if not tool:
         run_tokens(tokens, warmup)
-        return None
+        return {}
 
     from megakernel_mamba.cuda import extension
 
     extension()
+    script = ["python", __file__, str(tokens), str(warmup)]
+
+    if tool == "nsys":
+        subprocess.run(
+            [
+                "nsys",
+                "profile",
+                "--output=/tmp/cuda",
+                "--trace=cuda",
+                "--sample=none",
+                "--cpuctxsw=none",
+                "--capture-range=cudaProfilerApi",
+                "--capture-range-end=stop",
+                *script,
+            ],
+            cwd="/root",
+            check=True,
+        )
+        for report in ("cuda_gpu_kern_sum", "cuda_api_sum", "cuda_kern_exec_sum"):
+            subprocess.run(
+                [
+                    "nsys",
+                    "stats",
+                    f"--report={report}",
+                    "--timeunit=usec",
+                    "/tmp/cuda.nsys-rep",
+                ],
+                check=True,
+            )
+        return {".nsys-rep": Path("/tmp/cuda.nsys-rep").read_bytes()}
+
     subprocess.run(
         [
-            "nsys",
-            "profile",
-            "--output=/tmp/cuda",
-            "--trace=cuda",
-            "--sample=none",
-            "--cpuctxsw=none",
-            "--capture-range=cudaProfilerApi",
-            "--capture-range-end=stop",
-            "python",
-            __file__,
-            str(tokens),
-            str(warmup),
+            "ncu",
+            "--set=full",
+            "--clock-control=none",
+            f"--kernel-name={KERNEL_NAMES}",
+            f"--launch-skip={warmup * KERNELS_PER_TOKEN}",
+            f"--launch-count={KERNELS_PER_TOKEN}",
+            "--export=/tmp/cuda",
+            *script,
         ],
         cwd="/root",
         check=True,
     )
-    return Path("/tmp/cuda.nsys-rep").read_bytes()
+    csv = subprocess.run(
+        ["ncu", "--import=/tmp/cuda.ncu-rep", "--page=raw", "--csv"],
+        capture_output=True,
+        check=True,
+    ).stdout
+    return {".ncu-rep": Path("/tmp/cuda.ncu-rep").read_bytes(), ".ncu.csv": csv}
 
 
 @app.local_entrypoint()
-def main(tokens: int = 5000, warmup: int = 200, nsys: bool = False) -> None:
-    report = run.remote(tokens, warmup, nsys)
-    if report:
-        out = REPO / "profiles" / f"cuda-{datetime.now():%Y%m%d-%H%M%S}.nsys-rep"
+def main(
+    tokens: int = 5000, warmup: int = 200, nsys: bool = False, ncu: bool = False
+) -> None:
+    reports = run.remote(tokens, warmup, "nsys" if nsys else "ncu" if ncu else None)
+    stamp = f"{datetime.now():%Y%m%d-%H%M%S}"
+    for suffix, contents in reports.items():
+        out = REPO / "profiles" / f"cuda-{stamp}{suffix}"
         out.parent.mkdir(exist_ok=True)
-        out.write_bytes(report)
+        out.write_bytes(contents)
         print(f"wrote {out}")
 
 
