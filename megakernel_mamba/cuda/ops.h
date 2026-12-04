@@ -4,6 +4,7 @@
 constexpr float EPS = 1e-5f;             // Taken directly from mamba_ssm
 constexpr int THREADS_PER_GEMV_ROW = 32; // In experiments, this performed the best
 constexpr int THREADS_PER_STATE_CHANNEL = 32;
+constexpr int THREADS_PER_NORM = 1024;
 
 __device__ inline float silu(const float x) { return x / (1.0f + expf(-x)); }
 
@@ -28,27 +29,39 @@ __device__ inline float dot_row(const float* v, const float* W, const int row,
     return sum;
 }
 
-__device__ inline void compute_gate(const float* y, const float* z, float* g,
-                                    const int size) {
-    for (int i = threadIdx.x; i < size; i += blockDim.x)
-        g[i] = y[i] * silu(z[i]);
+__device__ inline float compute_gate(const float* y, const float* z, float* g,
+                                     const int size) {
+    float partial = 0.0f;
+    for (int i = threadIdx.x; i < size; i += blockDim.x) {
+        const float gate = y[i] * silu(z[i]);
+        g[i] = gate;
+        partial += gate * gate;
+    }
+    return partial;
 }
 
-__device__ inline void rmsnorm_block(const float* v, const float* w, float* partials,
-                                     float* shared_scale, float* out, const int size) {
-    const int thread = threadIdx.x;
-    const int threads = blockDim.x;
-
+__device__ inline float sum_squares(const float* v, const int size) {
     float partial = 0.0f;
-    for (int i = thread; i < size; i += threads) {
+    for (int i = threadIdx.x; i < size; i += blockDim.x) {
         partial += v[i] * v[i];
     }
-    partials[thread] = partial;
+    return partial;
+}
+
+__device__ inline void rmsnorm_block(const float partial, const float* v,
+                                     const float* w, float* partials,
+                                     float* shared_scale, float* out, const int size) {
+    const int thread = threadIdx.x;
+    const int lane = thread % 32;
+    const int threads = blockDim.x;
+
+    float warp_sum = reduce(partial, 32);
+    if (lane == 0) partials[thread / 32] = warp_sum;
     __syncthreads();
 
     if (thread == 0) {
         float sum = 0.0f;
-        for (int i = 0; i < threads; i++) {
+        for (int i = 0; i < threads / 32; i++) {
             sum += partials[i];
         }
         *shared_scale = 1.0f / sqrtf(sum / size + EPS);
