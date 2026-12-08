@@ -22,6 +22,7 @@ Mamba::Mamba(torch::Tensor input_norm, torch::Tensor W_in, torch::Tensor W_conv,
     conv_out = vector(d_xbc);
     y = vector(d_inner);
     gated = vector(d_inner);
+    counter = torch::zeros({1}, torch::dtype(torch::kInt32).device(W_in.device()));
 }
 
 void Mamba::block_step(int layer, torch::Tensor u, torch::Tensor hist,
@@ -38,13 +39,4 @@ void Mamba::block_step(int layer, torch::Tensor u, torch::Tensor hist,
     state_update(x, dt_raw, b, c, H, a[layer], dt_bias[layer], d[layer], y);
     gated_rmsnorm(y, z, rms_weight[layer], gated);
     gemv_out(gated, W_out[layer], u);
-}
-
-void Mamba::forward(torch::Tensor u, torch::Tensor hist, torch::Tensor H,
-                    torch::Tensor out) {
-    running.copy_(u);
-    for (int layer = 0; layer < layers; layer++) {
-        block_step(layer, running, hist[layer], H[layer]);
-    }
-    rmsnorm(running, final_norm_weight, out);
 }
