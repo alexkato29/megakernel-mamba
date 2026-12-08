@@ -23,7 +23,9 @@ class CudaMamba(Protocol):
 class Extension(Protocol):
     """The module built from bindings.cpp described by hand for the type checker."""
 
-    def gemv(self, v: torch.Tensor, W: torch.Tensor, out: torch.Tensor) -> None: ...
+    def gemv_in(self, v: torch.Tensor, W: torch.Tensor, out: torch.Tensor) -> None: ...
+
+    def gemv_out(self, v: torch.Tensor, W: torch.Tensor, out: torch.Tensor) -> None: ...
 
     def rmsnorm(self, v: torch.Tensor, w: torch.Tensor, out: torch.Tensor) -> None: ...
 
@@ -52,8 +54,6 @@ class Extension(Protocol):
         d: torch.Tensor,
         out: torch.Tensor,
     ) -> None: ...
-
-    def add(self, x: torch.Tensor, y: torch.Tensor, out: torch.Tensor) -> None: ...
 
     def Mamba(
         self,

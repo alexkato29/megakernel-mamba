@@ -1,8 +1,9 @@
 #pragma once
 #include <cmath>
 
-constexpr float EPS = 1e-5f;             // Taken directly from mamba_ssm
-constexpr int THREADS_PER_GEMV_ROW = 32; // In experiments, this performed the best
+constexpr float EPS = 1e-5f; // Taken directly from mamba_ssm
+constexpr int THREADS_PER_GEMV_IN_ROW = 32;
+constexpr int THREADS_PER_GEMV_OUT_ROW = 32;
 constexpr int THREADS_PER_STATE_CHANNEL = 32;
 constexpr int THREADS_PER_NORM = 1024;
 
@@ -20,11 +21,24 @@ __device__ inline float reduce(float val, const int threads) {
     return val;
 }
 
-__device__ inline float dot_row(const float* v, const float* W, const int row,
-                                const int cols, const int offset) {
+__device__ inline float dot_row_in(const float* v, const float* W, const int row,
+                                   const int cols, const int offset) {
     float sum = 0.0f;
-    for (int i = offset; i < cols; i += THREADS_PER_GEMV_ROW) {
-        sum += W[row * cols + i] * v[i];
+    for (int i = 4 * offset; i < cols; i += 4 * THREADS_PER_GEMV_IN_ROW) {
+        const float4 w = *reinterpret_cast<const float4*>(&W[row * cols + i]);
+        const float4 x = *reinterpret_cast<const float4*>(&v[i]);
+        sum += w.x * x.x + w.y * x.y + w.z * x.z + w.w * x.w;
+    }
+    return sum;
+}
+
+__device__ inline float dot_row_out(const float* v, const float* W, const int row,
+                                    const int cols, const int offset) {
+    float sum = 0.0f;
+    for (int i = 4 * offset; i < cols; i += 4 * THREADS_PER_GEMV_OUT_ROW) {
+        const float4 w = *reinterpret_cast<const float4*>(&W[row * cols + i]);
+        const float4 x = *reinterpret_cast<const float4*>(&v[i]);
+        sum += w.x * x.x + w.y * x.y + w.z * x.z + w.w * x.w;
     }
     return sum;
 }

@@ -3,23 +3,46 @@
 
 constexpr int THREADS = 256;
 
-__global__ void gemv_kernel(const float* v, const float* W, float* out, const int rows,
-                            const int cols) {
+__global__ void gemv_in_kernel(const float* v, const float* W, float* out,
+                               const int rows, const int cols) {
     const int thread = blockIdx.x * blockDim.x + threadIdx.x;
-    const int row = thread / THREADS_PER_GEMV_ROW;
-    const int offset = thread % THREADS_PER_GEMV_ROW;
+    const int row = thread / THREADS_PER_GEMV_IN_ROW;
+    const int offset = thread % THREADS_PER_GEMV_IN_ROW;
     const bool valid = row < rows;
 
-    const float partial = valid ? dot_row(v, W, row, cols, offset) : 0.0f;
-    const float sum = reduce(partial, THREADS_PER_GEMV_ROW);
+    const float partial = valid ? dot_row_in(v, W, row, cols, offset) : 0.0f;
+    const float sum = reduce(partial, THREADS_PER_GEMV_IN_ROW);
     if (valid && offset == 0) out[row] = sum;
 }
 
-void gemv(torch::Tensor v, torch::Tensor W, torch::Tensor out) {
+void gemv_in(torch::Tensor v, torch::Tensor W, torch::Tensor out) {
     const int rows = W.size(0);
     const int cols = W.size(1);
-    gemv_kernel<<<(rows * THREADS_PER_GEMV_ROW + THREADS - 1) / THREADS, THREADS>>>(
-        v.data_ptr<float>(), W.data_ptr<float>(), out.data_ptr<float>(), rows, cols);
+    TORCH_CHECK(cols % 4 == 0, "gemv_in needs a multiple of 4 columns, got ", cols);
+    gemv_in_kernel<<<(rows * THREADS_PER_GEMV_IN_ROW + THREADS - 1) / THREADS,
+                     THREADS>>>(v.data_ptr<float>(), W.data_ptr<float>(),
+                                out.data_ptr<float>(), rows, cols);
+}
+
+__global__ void gemv_out_kernel(const float* v, const float* W, float* out,
+                                const int rows, const int cols) {
+    const int thread = blockIdx.x * blockDim.x + threadIdx.x;
+    const int row = thread / THREADS_PER_GEMV_OUT_ROW;
+    const int offset = thread % THREADS_PER_GEMV_OUT_ROW;
+    const bool valid = row < rows;
+
+    const float partial = valid ? dot_row_out(v, W, row, cols, offset) : 0.0f;
+    const float sum = reduce(partial, THREADS_PER_GEMV_OUT_ROW);
+    if (valid && offset == 0) out[row] += sum;
+}
+
+void gemv_out(torch::Tensor v, torch::Tensor W, torch::Tensor out) {
+    const int rows = W.size(0);
+    const int cols = W.size(1);
+    TORCH_CHECK(cols % 4 == 0, "gemv_out needs a multiple of 4 columns, got ", cols);
+    gemv_out_kernel<<<(rows * THREADS_PER_GEMV_OUT_ROW + THREADS - 1) / THREADS,
+                      THREADS>>>(v.data_ptr<float>(), W.data_ptr<float>(),
+                                 out.data_ptr<float>(), rows, cols);
 }
 
 __global__ void rmsnorm_kernel(const float* v, const float* w, float* out,
@@ -94,15 +117,4 @@ void state_update(torch::Tensor x, torch::Tensor dt_raw, torch::Tensor b,
         c.data_ptr<float>(), H.data_ptr<float>(), a.data_ptr<float>(),
         dt_bias.data_ptr<float>(), d.data_ptr<float>(), out.data_ptr<float>(), nheads,
         nchannels, nstates);
-}
-
-__global__ void add_kernel(const float* x, const float* y, float* out, const int size) {
-    const int i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (i < size) out[i] = x[i] + y[i];
-}
-
-void add(torch::Tensor x, torch::Tensor y, torch::Tensor out) {
-    const int size = out.size(0);
-    add_kernel<<<(size + THREADS - 1) / THREADS, THREADS>>>(
-        x.data_ptr<float>(), y.data_ptr<float>(), out.data_ptr<float>(), size);
 }

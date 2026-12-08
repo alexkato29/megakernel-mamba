@@ -11,7 +11,7 @@ pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a G
 RTOL = 1e-4
 ATOL = 1e-4
 
-SMALL = (2, 37, 60, 7, 3)
+SMALL = (2, 36, 60, 7, 3)
 SHAPES = pytest.mark.parametrize(
     ("layers", "d_model", "d_inner", "d_state", "heads"),
     [SMALL, (24, 768, 1536, 128, 24)],

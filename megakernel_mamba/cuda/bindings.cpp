@@ -3,8 +3,10 @@
 
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
     m.doc() = "Mamba-2 kernels. All tensors must be contiguous float32 on the GPU.";
-    m.def("gemv", &gemv, "out = W @ v (CUDA)", py::arg("v"), py::arg("W"),
-          py::arg("out"));
+    m.def("gemv_in", &gemv_in, "out = W @ v, columns a multiple of 4 (CUDA)",
+          py::arg("v"), py::arg("W"), py::arg("out"));
+    m.def("gemv_out", &gemv_out, "out += W @ v, columns a multiple of 4 (CUDA)",
+          py::arg("v"), py::arg("W"), py::arg("out"));
     m.def("rmsnorm", &rmsnorm, "out = v / sqrt(mean(v^2) + 1e-5) * w (CUDA)",
           py::arg("v"), py::arg("w"), py::arg("out"));
     m.def("gated_rmsnorm", &gated_rmsnorm,
@@ -18,8 +20,6 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
           "out = H @ c + d * x (CUDA)",
           py::arg("x"), py::arg("dt_raw"), py::arg("b"), py::arg("c"), py::arg("H"),
           py::arg("a"), py::arg("dt_bias"), py::arg("d"), py::arg("out"));
-    m.def("add", &add, "out = x + y, out may be x or y (CUDA)", py::arg("x"),
-          py::arg("y"), py::arg("out"));
     py::class_<Mamba>(m, "Mamba")
         .def(py::init<torch::Tensor, torch::Tensor, torch::Tensor, torch::Tensor,
                       torch::Tensor, torch::Tensor, torch::Tensor, torch::Tensor,
