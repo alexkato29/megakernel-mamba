@@ -10,7 +10,8 @@ __global__ void gemv_in_kernel(const float* v, const float* W, float* out,
     const int offset = thread % THREADS_PER_GEMV_IN_ROW;
     const bool valid = row < rows;
 
-    const float partial = valid ? dot_row_in(v, W, row, cols, offset) : 0.0f;
+    const float partial =
+        valid ? dot_row(v, W, row, cols, offset, THREADS_PER_GEMV_IN_ROW) : 0.0f;
     const float sum = reduce(partial, THREADS_PER_GEMV_IN_ROW);
     if (valid && offset == 0) out[row] = sum;
 }
@@ -30,10 +31,18 @@ __global__ void gemv_out_kernel(const float* v, const float* W, float* out,
     const int row = thread / THREADS_PER_GEMV_OUT_ROW;
     const int offset = thread % THREADS_PER_GEMV_OUT_ROW;
     const bool valid = row < rows;
+    __shared__ float slots[THREADS / 32];
 
-    const float partial = valid ? dot_row_out(v, W, row, cols, offset) : 0.0f;
-    const float sum = reduce(partial, THREADS_PER_GEMV_OUT_ROW);
-    if (valid && offset == 0) out[row] += sum;
+    const float partial =
+        valid ? dot_row(v, W, row, cols, offset, THREADS_PER_GEMV_OUT_ROW) : 0.0f;
+    warp_sums(partial, slots);
+    if (valid && offset == 0) {
+        float sum = 0.0f;
+        for (int i = 0; i < THREADS_PER_GEMV_OUT_ROW / 32; i++) {
+            sum += slots[threadIdx.x / 32 + i];
+        }
+        out[row] += sum;
+    }
 }
 
 void gemv_out(torch::Tensor v, torch::Tensor W, torch::Tensor out) {
