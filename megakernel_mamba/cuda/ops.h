@@ -6,6 +6,7 @@ constexpr int THREADS_PER_GEMV_IN_ROW = 32;
 constexpr int THREADS_PER_GEMV_OUT_ROW = 128;
 constexpr int THREADS_PER_STATE_CHANNEL = 32;
 constexpr int THREADS_PER_NORM = 1024;
+constexpr int SPIN_CAP = 1 << 26;
 
 __device__ inline float silu(const float x) { return x / (1.0f + expf(-x)); }
 
@@ -26,6 +27,23 @@ __device__ inline void warp_sums(float val, float* slots) {
     const int warp = threadIdx.x / 32;
     const float warp_sum = reduce(val, 32);
     if (lane == 0) slots[warp] = warp_sum;
+    __syncthreads();
+}
+
+__device__ inline void grid_sync(int* counter, const int expected) {
+    __syncthreads();
+    if (threadIdx.x == 0) {
+        __threadfence();
+        atomicAdd(counter, 1);
+        int seen = 0;
+        for (int spins = 0; seen < expected; spins++) {
+            asm volatile("ld.acquire.gpu.global.s32 %0, [%1];"
+                         : "=r"(seen)
+                         : "l"(counter)
+                         : "memory");
+            if (spins == SPIN_CAP) asm volatile("trap;");
+        }
+    }
     __syncthreads();
 }
 
