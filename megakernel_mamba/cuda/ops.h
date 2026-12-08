@@ -7,6 +7,8 @@ constexpr int THREADS_PER_GEMV_OUT_ROW = 128;
 constexpr int THREADS_PER_STATE_CHANNEL = 32;
 constexpr int THREADS_PER_NORM = 1024;
 constexpr int SPIN_CAP = 1 << 26;
+// These kernels rely on reduces that only work within one warp
+static_assert(THREADS_PER_GEMV_IN_ROW <= 32 && THREADS_PER_STATE_CHANNEL <= 32);
 
 __device__ inline float silu(const float x) { return x / (1.0f + expf(-x)); }
 
@@ -56,6 +58,26 @@ __device__ inline float dot_row(const float* v, const float* W, const int row,
         sum += w.x * x.x + w.y * x.y + w.z * x.z + w.w * x.w;
     }
     return sum;
+}
+
+__device__ inline void dot_row_normed(const float* u, const float* W_folded,
+                                      float* projected, const int rows, const int row,
+                                      const int cols, const int offset) {
+    float partial_dot = 0.0f;
+    float partial_sq = 0.0f;
+    if (row < rows) {
+        for (int i = 4 * offset; i < cols; i += 4 * THREADS_PER_GEMV_IN_ROW) {
+            const float4 w =
+                *reinterpret_cast<const float4*>(&W_folded[row * cols + i]);
+            const float4 x = *reinterpret_cast<const float4*>(&u[i]);
+            partial_dot += w.x * x.x + w.y * x.y + w.z * x.z + w.w * x.w;
+            partial_sq += x.x * x.x + x.y * x.y + x.z * x.z + x.w * x.w;
+        }
+    }
+    const float dot = reduce(partial_dot, THREADS_PER_GEMV_IN_ROW);
+    const float sq = reduce(partial_sq, THREADS_PER_GEMV_IN_ROW);
+    const float scale = 1.0f / sqrtf(sq / cols + EPS);
+    if (row < rows && offset == 0) projected[row] = dot * scale;
 }
 
 __device__ inline float compute_gate(const float* y, const float* z, float* g,

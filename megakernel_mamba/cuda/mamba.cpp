@@ -1,11 +1,10 @@
 #include "mamba.h"
-#include "api.h"
 
 Mamba::Mamba(torch::Tensor input_norm, torch::Tensor W_in, torch::Tensor W_conv,
              torch::Tensor conv_biases, torch::Tensor a, torch::Tensor dt_bias,
              torch::Tensor d, torch::Tensor rms_weight, torch::Tensor W_out,
              torch::Tensor final_norm_weight)
-    : input_norm(input_norm), W_in(W_in), W_conv(W_conv), conv_biases(conv_biases),
+    : W_in(W_in * input_norm.unsqueeze(1)), W_conv(W_conv), conv_biases(conv_biases),
       a(a), dt_bias(dt_bias), d(d), rms_weight(rms_weight), W_out(W_out),
       final_norm_weight(final_norm_weight) {
     layers = W_in.size(0);
@@ -17,26 +16,9 @@ Mamba::Mamba(torch::Tensor input_norm, torch::Tensor W_in, torch::Tensor W_conv,
 
     const auto vector = [&](int size) { return torch::empty({size}, W_in.options()); };
     running = vector(d_model);
-    normed = vector(d_model);
     projected = vector(d_inner + d_xbc + heads);
     conv_out = vector(d_xbc);
     y = vector(d_inner);
     gated = vector(d_inner);
     counter = torch::zeros({1}, torch::dtype(torch::kInt32).device(W_in.device()));
-}
-
-void Mamba::block_step(int layer, torch::Tensor u, torch::Tensor hist,
-                       torch::Tensor H) {
-    rmsnorm(u, input_norm[layer], normed);
-    gemv_in(normed, W_in[layer], projected);
-    torch::Tensor z = projected.narrow(0, 0, d_inner);
-    torch::Tensor xbc = projected.narrow(0, d_inner, d_xbc);
-    torch::Tensor dt_raw = projected.narrow(0, d_inner + d_xbc, heads);
-    conv_step(xbc, hist, W_conv[layer], conv_biases[layer], conv_out);
-    torch::Tensor x = conv_out.narrow(0, 0, d_inner);
-    torch::Tensor b = conv_out.narrow(0, d_inner, d_state);
-    torch::Tensor c = conv_out.narrow(0, d_inner + d_state, d_state);
-    state_update(x, dt_raw, b, c, H, a[layer], dt_bias[layer], d[layer], y);
-    gated_rmsnorm(y, z, rms_weight[layer], gated);
-    gemv_out(gated, W_out[layer], u);
 }

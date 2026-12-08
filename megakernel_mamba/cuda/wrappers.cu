@@ -3,26 +3,21 @@
 
 constexpr int THREADS = 256;
 
-__global__ void gemv_in_kernel(const float* v, const float* W, float* out,
-                               const int rows, const int cols) {
+__global__ void normed_gemv_in_kernel(const float* u, const float* W_folded, float* out,
+                                      const int rows, const int cols) {
     const int thread = blockIdx.x * blockDim.x + threadIdx.x;
-    const int row = thread / THREADS_PER_GEMV_IN_ROW;
-    const int offset = thread % THREADS_PER_GEMV_IN_ROW;
-    const bool valid = row < rows;
-
-    const float partial =
-        valid ? dot_row(v, W, row, cols, offset, THREADS_PER_GEMV_IN_ROW) : 0.0f;
-    const float sum = reduce(partial, THREADS_PER_GEMV_IN_ROW);
-    if (valid && offset == 0) out[row] = sum;
+    dot_row_normed(u, W_folded, out, rows, thread / THREADS_PER_GEMV_IN_ROW, cols,
+                   thread % THREADS_PER_GEMV_IN_ROW);
 }
 
-void gemv_in(torch::Tensor v, torch::Tensor W, torch::Tensor out) {
-    const int rows = W.size(0);
-    const int cols = W.size(1);
-    TORCH_CHECK(cols % 4 == 0, "gemv_in needs a multiple of 4 columns, got ", cols);
-    gemv_in_kernel<<<(rows * THREADS_PER_GEMV_IN_ROW + THREADS - 1) / THREADS,
-                     THREADS>>>(v.data_ptr<float>(), W.data_ptr<float>(),
-                                out.data_ptr<float>(), rows, cols);
+void normed_gemv_in(torch::Tensor u, torch::Tensor W_folded, torch::Tensor out) {
+    const int rows = W_folded.size(0);
+    const int cols = W_folded.size(1);
+    TORCH_CHECK(cols % 4 == 0, "normed_gemv_in needs a multiple of 4 columns, got ",
+                cols);
+    normed_gemv_in_kernel<<<(rows * THREADS_PER_GEMV_IN_ROW + THREADS - 1) / THREADS,
+                            THREADS>>>(u.data_ptr<float>(), W_folded.data_ptr<float>(),
+                                       out.data_ptr<float>(), rows, cols);
 }
 
 __global__ void gemv_out_kernel(const float* v, const float* W, float* out,

@@ -11,10 +11,6 @@ from megakernel_mamba.reference import Mamba
 class CudaMamba(Protocol):
     """The Mamba class in bindings.cpp described by hand for the type checker."""
 
-    def block_step(
-        self, layer: int, u: torch.Tensor, hist: torch.Tensor, H: torch.Tensor
-    ) -> None: ...
-
     def forward(
         self, u: torch.Tensor, hist: torch.Tensor, H: torch.Tensor, out: torch.Tensor
     ) -> None: ...
@@ -23,7 +19,9 @@ class CudaMamba(Protocol):
 class Extension(Protocol):
     """The module built from bindings.cpp described by hand for the type checker."""
 
-    def gemv_in(self, v: torch.Tensor, W: torch.Tensor, out: torch.Tensor) -> None: ...
+    def normed_gemv_in(
+        self, u: torch.Tensor, W_folded: torch.Tensor, out: torch.Tensor
+    ) -> None: ...
 
     def gemv_out(self, v: torch.Tensor, W: torch.Tensor, out: torch.Tensor) -> None: ...
 

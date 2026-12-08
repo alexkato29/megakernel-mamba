@@ -7,7 +7,6 @@ struct Model {
     float* u;
     float* hist;
     float* H;
-    const float* input_norm;
     const float* W_in;
     const float* W_conv;
     const float* conv_bias;
@@ -17,7 +16,6 @@ struct Model {
     const float* rms_weight;
     const float* W_out;
     const float* final_norm;
-    float* normed;
     float* projected;
     float* conv_out;
     float* y;
@@ -47,7 +45,6 @@ __global__ void __launch_bounds__(THREADS, 1) mamba_kernel(const Model p) {
     for (int layer = 0; layer < p.layers; layer++) {
         float* hist = p.hist + layer * p.d_xbc * 3;
         float* H = p.H + layer * p.d_inner * p.d_state;
-        const float* input_norm = p.input_norm + layer * p.d_model;
         const float* W_in = p.W_in + layer * rows * p.d_model;
         const float* W_conv = p.W_conv + layer * p.d_xbc * 4;
         const float* conv_bias = p.conv_bias + layer * p.d_xbc;
@@ -57,23 +54,8 @@ __global__ void __launch_bounds__(THREADS, 1) mamba_kernel(const Model p) {
         const float* rms_weight = p.rms_weight + layer * p.d_inner;
         const float* W_out = p.W_out + layer * p.d_model * p.d_inner;
 
-        if (block == 0) {
-            rmsnorm_block(sum_squares(p.u, p.d_model), p.u, input_norm, partials,
-                          &scale, p.normed, p.d_model);
-        }
-        grid_sync(p.counter, ++sync * gridDim.x);
-
-        {
-            const int row = thread / THREADS_PER_GEMV_IN_ROW;
-            const int offset = thread % THREADS_PER_GEMV_IN_ROW;
-            const bool valid = row < rows;
-
-            const float partial = valid ? dot_row(p.normed, W_in, row, p.d_model,
-                                                  offset, THREADS_PER_GEMV_IN_ROW)
-                                        : 0.0f;
-            const float sum = reduce(partial, THREADS_PER_GEMV_IN_ROW);
-            if (valid && offset == 0) p.projected[row] = sum;
-        }
+        dot_row_normed(p.u, W_in, p.projected, rows, thread / THREADS_PER_GEMV_IN_ROW,
+                       p.d_model, thread % THREADS_PER_GEMV_IN_ROW);
         grid_sync(p.counter, ++sync * gridDim.x);
 
         if (thread < p.d_xbc) {
@@ -137,7 +119,6 @@ void Mamba::forward(torch::Tensor u, torch::Tensor hist, torch::Tensor H,
         .u = running.data_ptr<float>(),
         .hist = hist.data_ptr<float>(),
         .H = H.data_ptr<float>(),
-        .input_norm = input_norm.data_ptr<float>(),
         .W_in = W_in.data_ptr<float>(),
         .W_conv = W_conv.data_ptr<float>(),
         .conv_bias = conv_biases.data_ptr<float>(),
@@ -147,7 +128,6 @@ void Mamba::forward(torch::Tensor u, torch::Tensor hist, torch::Tensor H,
         .rms_weight = rms_weight.data_ptr<float>(),
         .W_out = W_out.data_ptr<float>(),
         .final_norm = final_norm_weight.data_ptr<float>(),
-        .normed = normed.data_ptr<float>(),
         .projected = projected.data_ptr<float>(),
         .conv_out = conv_out.data_ptr<float>(),
         .y = y.data_ptr<float>(),

@@ -1,7 +1,7 @@
 #pragma once
 #include <torch/extension.h>
 
-void gemv_in(torch::Tensor v, torch::Tensor W, torch::Tensor out);
+void normed_gemv_in(torch::Tensor u, torch::Tensor W_folded, torch::Tensor out);
 void gemv_out(torch::Tensor v, torch::Tensor W, torch::Tensor out);
 void rmsnorm(torch::Tensor v, torch::Tensor w, torch::Tensor out);
 void gated_rmsnorm(torch::Tensor y, torch::Tensor z, torch::Tensor w,

@@ -15,8 +15,10 @@ image = (
 )
 app = modal.App("mamba-profile", image=image)
 
-KERNELS_PER_TOKEN = 24 * 7 + 1
-KERNEL_NAMES = "regex:^(gemv|rmsnorm|gated_rmsnorm|conv_step|update_state|add)_kernel"
+KERNELS_PER_TOKEN = 24 * 6 + 1
+KERNEL_NAMES = (
+    "regex:^(gemv_in|gemv_out|rmsnorm|gated_rmsnorm|conv_step|update_state)_kernel"
+)
 
 
 def run_tokens(tokens: int, warmup: int) -> None:

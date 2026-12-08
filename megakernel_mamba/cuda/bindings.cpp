@@ -3,8 +3,10 @@
 
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
     m.doc() = "Mamba-2 kernels. All tensors must be contiguous float32 on the GPU.";
-    m.def("gemv_in", &gemv_in, "out = W @ v, columns a multiple of 4 (CUDA)",
-          py::arg("v"), py::arg("W"), py::arg("out"));
+    m.def(
+        "normed_gemv_in", &normed_gemv_in,
+        "out = (W_folded @ u) / sqrt(mean(u^2) + 1e-5), columns a multiple of 4 (CUDA)",
+        py::arg("u"), py::arg("W_folded"), py::arg("out"));
     m.def("gemv_out", &gemv_out, "out += W @ v, columns a multiple of 4 (CUDA)",
           py::arg("v"), py::arg("W"), py::arg("out"));
     m.def("rmsnorm", &rmsnorm, "out = v / sqrt(mean(v^2) + 1e-5) * w (CUDA)",
@@ -27,9 +29,6 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
              py::arg("input_norm"), py::arg("W_in"), py::arg("W_conv"),
              py::arg("conv_biases"), py::arg("a"), py::arg("dt_bias"), py::arg("d"),
              py::arg("rms_weight"), py::arg("W_out"), py::arg("final_norm_weight"))
-        .def("block_step", &Mamba::block_step,
-             "u += block(u), hist and H updated in place (CUDA)", py::arg("layer"),
-             py::arg("u"), py::arg("hist"), py::arg("H"))
         .def("forward", &Mamba::forward,
              "out = final_norm(all blocks(u)), hist and H updated in place (CUDA)",
              py::arg("u"), py::arg("hist"), py::arg("H"), py::arg("out"));
