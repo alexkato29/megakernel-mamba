@@ -60,9 +60,9 @@ __device__ inline float dot_row(const float* v, const float* W, const int row,
     return sum;
 }
 
-__device__ inline void dot_row_normed(const float* u, const float* W_folded,
-                                      float* projected, const int rows, const int row,
-                                      const int cols, const int offset) {
+__device__ inline float dot_row_normed(const float* u, const float* W_folded,
+                                       const int rows, const int row, const int cols,
+                                       const int offset) {
     float partial_dot = 0.0f;
     float partial_sq = 0.0f;
     if (row < rows) {
@@ -77,7 +77,7 @@ __device__ inline void dot_row_normed(const float* u, const float* W_folded,
     const float dot = reduce(partial_dot, THREADS_PER_GEMV_IN_ROW);
     const float sq = reduce(partial_sq, THREADS_PER_GEMV_IN_ROW);
     const float scale = 1.0f / sqrtf(sq / cols + EPS);
-    if (row < rows && offset == 0) projected[row] = dot * scale;
+    return dot * scale;
 }
 
 __device__ inline float compute_gate(const float* y, const float* z, float* g,
@@ -121,17 +121,22 @@ __device__ inline void rmsnorm_block(const float partial, const float* v,
     }
 }
 
-__device__ inline void conv_single_channel(const float* x, float* hist, const float* W,
-                                           const float* bias, float* out, const int c) {
+__device__ inline void conv_single_channel(const float x, const float* hist,
+                                           const float* W, const float* bias,
+                                           float* out, const int c) {
     float sum = bias[c];
     for (int offset = 0; offset < 3; offset++)
         sum += hist[c * 3 + offset] * W[c * 4 + offset];
-    sum += x[c] * W[c * 4 + 3];
+    sum += x * W[c * 4 + 3];
 
     out[c] = silu(sum);
+}
 
-    hist[c * 3 + 0] = hist[c * 3 + 1];
-    hist[c * 3 + 1] = hist[c * 3 + 2];
+__device__ inline void shift_history(const float* x, float* hist, const int c) {
+    const float h1 = hist[c * 3 + 1];
+    const float h2 = hist[c * 3 + 2];
+    hist[c * 3 + 0] = h1;
+    hist[c * 3 + 1] = h2;
     hist[c * 3 + 2] = x[c];
 }
 

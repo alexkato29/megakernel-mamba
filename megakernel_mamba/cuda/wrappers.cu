@@ -6,8 +6,10 @@ constexpr int THREADS = 256;
 __global__ void normed_gemv_in_kernel(const float* u, const float* W_folded, float* out,
                                       const int rows, const int cols) {
     const int thread = blockIdx.x * blockDim.x + threadIdx.x;
-    dot_row_normed(u, W_folded, out, rows, thread / THREADS_PER_GEMV_IN_ROW, cols,
-                   thread % THREADS_PER_GEMV_IN_ROW);
+    const int row = thread / THREADS_PER_GEMV_IN_ROW;
+    const int offset = thread % THREADS_PER_GEMV_IN_ROW;
+    const float dot = dot_row_normed(u, W_folded, rows, row, cols, offset);
+    if (row < rows && offset == 0) out[row] = dot;
 }
 
 void normed_gemv_in(torch::Tensor u, torch::Tensor W_folded, torch::Tensor out) {
@@ -80,7 +82,10 @@ void gated_rmsnorm(torch::Tensor y, torch::Tensor z, torch::Tensor w,
 __global__ void conv_step_kernel(const float* x, float* hist, const float* W,
                                  const float* bias, float* out, const int channels) {
     const int channel = blockIdx.x * blockDim.x + threadIdx.x;
-    if (channel < channels) conv_single_channel(x, hist, W, bias, out, channel);
+    if (channel < channels) {
+        conv_single_channel(x[channel], hist, W, bias, out, channel);
+        shift_history(x, hist, channel);
+    }
 }
 
 void conv_step(torch::Tensor x, torch::Tensor hist, torch::Tensor W, torch::Tensor bias,

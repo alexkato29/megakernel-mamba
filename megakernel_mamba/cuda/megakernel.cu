@@ -54,12 +54,19 @@ __global__ void __launch_bounds__(THREADS, 1) mamba_kernel(const Model p) {
         const float* rms_weight = p.rms_weight + layer * p.d_inner;
         const float* W_out = p.W_out + layer * p.d_model * p.d_inner;
 
-        dot_row_normed(p.u, W_in, p.projected, rows, thread / THREADS_PER_GEMV_IN_ROW,
-                       p.d_model, thread % THREADS_PER_GEMV_IN_ROW);
-        grid_sync(p.counter, ++sync * gridDim.x);
+        {
+            const int row = thread / THREADS_PER_GEMV_IN_ROW;
+            const int offset = thread % THREADS_PER_GEMV_IN_ROW;
+            const float dot_scale =
+                dot_row_normed(p.u, W_in, rows, row, p.d_model, offset);
 
-        if (thread < p.d_xbc) {
-            conv_single_channel(xbc, hist, W_conv, conv_bias, p.conv_out, thread);
+            if (row < rows && offset == 0) {
+                if (row >= p.d_inner && row < p.d_inner + p.d_xbc) {
+                    conv_single_channel(dot_scale, hist, W_conv, conv_bias, p.conv_out,
+                                        row - p.d_inner);
+                }
+                p.projected[row] = dot_scale;
+            }
         }
         grid_sync(p.counter, ++sync * gridDim.x);
 
@@ -81,6 +88,12 @@ __global__ void __launch_bounds__(THREADS, 1) mamba_kernel(const Model p) {
         if (block == 0) {
             rmsnorm_block(compute_gate(p.y, z, g, p.d_inner), g, rms_weight, partials,
                           &scale, p.gated, p.d_inner);
+        }
+        {
+            const int channel = thread - (gridDim.x > 1) * THREADS;
+            if ((block > 0 || gridDim.x == 1) && channel < p.d_xbc) {
+                shift_history(xbc, hist, channel);
+            }
         }
         grid_sync(p.counter, ++sync * gridDim.x);
 
