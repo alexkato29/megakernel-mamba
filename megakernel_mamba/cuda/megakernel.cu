@@ -77,6 +77,12 @@ __global__ void __launch_bounds__(THREADS, 1) mamba_kernel(const Model p) {
         grid_sync(p.counter, ++sync * gridDim.x);
 
         {
+            // Delayed history update due to an unexplained jump in runtime when
+            // performed during the convolution step
+            const int channel = gridDim.x * THREADS - 1 - thread;
+            if (channel < p.d_xbc) shift_history(xbc, hist, channel);
+        }
+        {
             const int channel = thread / THREADS_PER_STATE_CHANNEL;
             const int offset = thread % THREADS_PER_STATE_CHANNEL;
             const int head = channel / (p.d_inner / p.heads);
@@ -92,15 +98,6 @@ __global__ void __launch_bounds__(THREADS, 1) mamba_kernel(const Model p) {
         }
         grid_sync(p.counter, ++sync * gridDim.x);
 
-        {
-            // TODO: Probably can move this somewhere cleaner...
-            // Delayed history update due to an unexplained jump in runtime when
-            // performed during the convolution step
-            const int channel = thread - (gridDim.x > 1) * THREADS;
-            if ((block > 0 || gridDim.x == 1) && channel < p.d_xbc) {
-                shift_history(xbc, hist, channel);
-            }
-        }
         {
             const int row = thread / THREADS_PER_GEMV_OUT_ROW;
             const int offset = thread % THREADS_PER_GEMV_OUT_ROW;

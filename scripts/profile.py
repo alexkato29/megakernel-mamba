@@ -15,11 +15,6 @@ image = (
 )
 app = modal.App("mamba-profile", image=image)
 
-KERNELS_PER_TOKEN = 24 * 6 + 1
-KERNEL_NAMES = (
-    "regex:^(gemv_in|gemv_out|rmsnorm|gated_rmsnorm|conv_step|update_state)_kernel"
-)
-
 
 def run_tokens(tokens: int, warmup: int) -> None:
     """Times decode tokens through the CUDA model and prints the spread.
@@ -90,7 +85,7 @@ def run(tokens: int, warmup: int, tool: str | None) -> dict[str, bytes]:
         tokens: How many timed tokens.
         warmup: How many untimed tokens run first.
         tool: "nsys" for a timeline of the timed tokens, "ncu" for counters on
-            the kernels of the first timed token, None for neither.
+            the kernel of the first timed token, None for neither.
 
     Returns:
         Report contents keyed by file suffix. Empty without a tool.
@@ -122,17 +117,18 @@ def run(tokens: int, warmup: int, tool: str | None) -> dict[str, bytes]:
             cwd="/root",
             check=True,
         )
-        for report in ("cuda_gpu_kern_sum", "cuda_api_sum", "cuda_kern_exec_sum"):
-            subprocess.run(
-                [
-                    "nsys",
-                    "stats",
-                    f"--report={report}",
-                    "--timeunit=usec",
-                    "/tmp/cuda.nsys-rep",
-                ],
-                check=True,
-            )
+        subprocess.run(
+            [
+                "nsys",
+                "stats",
+                "--report=cuda_gpu_kern_sum",
+                "--report=cuda_api_sum",
+                "--report=cuda_kern_exec_sum",
+                "--timeunit=usec",
+                "/tmp/cuda.nsys-rep",
+            ],
+            check=True,
+        )
         return {".nsys-rep": Path("/tmp/cuda.nsys-rep").read_bytes()}
 
     subprocess.run(
@@ -140,9 +136,9 @@ def run(tokens: int, warmup: int, tool: str | None) -> dict[str, bytes]:
             "ncu",
             "--set=full",
             "--clock-control=none",
-            f"--kernel-name={KERNEL_NAMES}",
-            f"--launch-skip={warmup * KERNELS_PER_TOKEN}",
-            f"--launch-count={KERNELS_PER_TOKEN}",
+            "--kernel-name=mamba_kernel",
+            f"--launch-skip={warmup}",
+            "--launch-count=1",
             "--export=/tmp/cuda",
             *script,
         ],
