@@ -13,13 +13,11 @@ struct Model {
     const float* a;
     const float* dt_bias;
     const float* d;
-    const float* rms_weight;
     const float* W_out;
     const float* final_norm;
     float* projected;
     float* conv_out;
-    float* y;
-    float* gated;
+    float* g;
     float* out;
     int* counter;
     int layers, d_model, d_inner, d_state, d_xbc, heads;
@@ -32,11 +30,11 @@ __global__ void __launch_bounds__(THREADS, 1) mamba_kernel(const Model p) {
     int sync = 0;
 
     __shared__ float partials[THREADS / 32];
+    __shared__ float squares[THREADS / 32];
     __shared__ float scale;
-    extern __shared__ float g[];
 
-    float* z = p.projected;
-    float* xbc = z + p.d_inner;
+    float* silu_z = p.projected;
+    float* xbc = silu_z + p.d_inner;
     float* dt_raw = xbc + p.d_xbc;
     float* x = p.conv_out;
     float* b = x + p.d_inner;
@@ -51,19 +49,21 @@ __global__ void __launch_bounds__(THREADS, 1) mamba_kernel(const Model p) {
         const float* a = p.a + layer * p.heads;
         const float* dt_bias = p.dt_bias + layer * p.heads;
         const float* d = p.d + layer * p.heads;
-        const float* rms_weight = p.rms_weight + layer * p.d_inner;
         const float* W_out = p.W_out + layer * p.d_model * p.d_inner;
 
         {
             const int row = thread / THREADS_PER_GEMV_IN_ROW;
             const int offset = thread % THREADS_PER_GEMV_IN_ROW;
-            const float dot_scale =
-                dot_row_normed(p.u, W_in, rows, row, p.d_model, offset);
+            float dot_scale =
+                dot_row_normed(p.u, W_in, partials, squares, rows, row, p.d_model,
+                               offset, THREADS_PER_GEMV_IN_ROW);
 
             if (row < rows && offset == 0) {
                 if (row >= p.d_inner && row < p.d_inner + p.d_xbc) {
                     conv_single_channel(dot_scale, hist, W_conv, conv_bias, p.conv_out,
                                         row - p.d_inner);
+                } else if (row < p.d_inner) {
+                    dot_scale = silu(dot_scale);
                 }
                 p.projected[row] = dot_scale;
             }
@@ -81,38 +81,27 @@ __global__ void __launch_bounds__(THREADS, 1) mamba_kernel(const Model p) {
                                                       channel, head, p.d_state, offset)
                                       : 0.0f;
             const float sum = reduce(partial, THREADS_PER_STATE_CHANNEL);
-            if (valid && offset == 0) p.y[channel] = sum + d[head] * x[channel];
+            if (valid && offset == 0)
+                p.g[channel] = (sum + d[head] * x[channel]) * silu_z[channel];
         }
         grid_sync(p.counter, ++sync * gridDim.x);
 
-        if (block == 0) {
-            rmsnorm_block(compute_gate(p.y, z, g, p.d_inner), g, rms_weight, partials,
-                          &scale, p.gated, p.d_inner);
-        }
         {
+            // TODO: Probably can move this somewhere cleaner...
+            // Delayed history update due to an unexplained jump in runtime when
+            // performed during the convolution step
             const int channel = thread - (gridDim.x > 1) * THREADS;
             if ((block > 0 || gridDim.x == 1) && channel < p.d_xbc) {
                 shift_history(xbc, hist, channel);
             }
         }
-        grid_sync(p.counter, ++sync * gridDim.x);
-
         {
             const int row = thread / THREADS_PER_GEMV_OUT_ROW;
             const int offset = thread % THREADS_PER_GEMV_OUT_ROW;
-            const bool valid = row < p.d_model;
-
-            const float partial = valid ? dot_row(p.gated, W_out, row, p.d_inner,
-                                                  offset, THREADS_PER_GEMV_OUT_ROW)
-                                        : 0.0f;
-            warp_sums(partial, partials);
-            if (valid && offset == 0) {
-                float sum = 0.0f;
-                for (int i = 0; i < THREADS_PER_GEMV_OUT_ROW / 32; i++) {
-                    sum += partials[threadIdx.x / 32 + i];
-                }
-                p.u[row] += sum;
-            }
+            const float dot_scale =
+                dot_row_normed(p.g, W_out, partials, squares, p.d_model, row, p.d_inner,
+                               offset, THREADS_PER_GEMV_OUT_ROW);
+            if (row < p.d_model && offset == 0) p.u[row] += dot_scale;
         }
         grid_sync(p.counter, ++sync * gridDim.x);
     }
@@ -138,13 +127,11 @@ void Mamba::forward(torch::Tensor u, torch::Tensor hist, torch::Tensor H,
         .a = a.data_ptr<float>(),
         .dt_bias = dt_bias.data_ptr<float>(),
         .d = d.data_ptr<float>(),
-        .rms_weight = rms_weight.data_ptr<float>(),
         .W_out = W_out.data_ptr<float>(),
         .final_norm = final_norm_weight.data_ptr<float>(),
         .projected = projected.data_ptr<float>(),
         .conv_out = conv_out.data_ptr<float>(),
-        .y = y.data_ptr<float>(),
-        .gated = gated.data_ptr<float>(),
+        .g = g.data_ptr<float>(),
         .out = out.data_ptr<float>(),
         .counter = counter.data_ptr<int>(),
         .layers = layers,
@@ -162,7 +149,7 @@ void Mamba::forward(torch::Tensor u, torch::Tensor hist, torch::Tensor H,
         std::max(rows * THREADS_PER_GEMV_IN_ROW, p.d_model * THREADS_PER_GEMV_OUT_ROW);
     const int blocks = (threads + THREADS - 1) / THREADS;
     void* args[] = {&p};
-    const cudaError_t status = cudaLaunchCooperativeKernel(
-        (void*)mamba_kernel, blocks, THREADS, args, d_inner * sizeof(float), 0);
+    const cudaError_t status =
+        cudaLaunchCooperativeKernel((void*)mamba_kernel, blocks, THREADS, args, 0, 0);
     TORCH_CHECK(status == cudaSuccess, cudaGetErrorString(status));
 }

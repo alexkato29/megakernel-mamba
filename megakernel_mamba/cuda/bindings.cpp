@@ -7,13 +7,12 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
         "normed_gemv_in", &normed_gemv_in,
         "out = (W_folded @ u) / sqrt(mean(u^2) + 1e-5), columns a multiple of 4 (CUDA)",
         py::arg("u"), py::arg("W_folded"), py::arg("out"));
-    m.def("gemv_out", &gemv_out, "out += W @ v, columns a multiple of 4 (CUDA)",
-          py::arg("v"), py::arg("W"), py::arg("out"));
+    m.def("normed_gemv_out", &normed_gemv_out,
+          "out += (W_folded @ g) / sqrt(mean(g^2) + 1e-5), columns a multiple of 4 "
+          "(CUDA)",
+          py::arg("g"), py::arg("W_folded"), py::arg("out"));
     m.def("rmsnorm", &rmsnorm, "out = v / sqrt(mean(v^2) + 1e-5) * w (CUDA)",
           py::arg("v"), py::arg("w"), py::arg("out"));
-    m.def("gated_rmsnorm", &gated_rmsnorm,
-          "g = y * silu(z), out = g / sqrt(mean(g^2) + 1e-5) * w (CUDA)", py::arg("y"),
-          py::arg("z"), py::arg("w"), py::arg("out"));
     m.def("conv_step", &conv_step,
           "out = silu(sum([hist, x] * W) + bias), hist shifted in place (CUDA)",
           py::arg("x"), py::arg("hist"), py::arg("W"), py::arg("bias"), py::arg("out"));

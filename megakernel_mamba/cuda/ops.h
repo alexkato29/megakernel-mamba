@@ -49,46 +49,38 @@ __device__ inline void grid_sync(int* counter, const int expected) {
     __syncthreads();
 }
 
-__device__ inline float dot_row(const float* v, const float* W, const int row,
-                                const int cols, const int offset, const int threads) {
-    float sum = 0.0f;
-    for (int i = 4 * offset; i < cols; i += 4 * threads) {
-        const float4 w = *reinterpret_cast<const float4*>(&W[row * cols + i]);
-        const float4 x = *reinterpret_cast<const float4*>(&v[i]);
-        sum += w.x * x.x + w.y * x.y + w.z * x.z + w.w * x.w;
-    }
-    return sum;
-}
-
-__device__ inline float dot_row_normed(const float* u, const float* W_folded,
-                                       const int rows, const int row, const int cols,
-                                       const int offset) {
+__device__ inline float dot_row_normed(const float* v, const float* W_folded,
+                                       float* dots, float* squares, const int rows,
+                                       const int row, const int cols, const int offset,
+                                       const int threads_per_row) {
     float partial_dot = 0.0f;
     float partial_sq = 0.0f;
     if (row < rows) {
-        for (int i = 4 * offset; i < cols; i += 4 * THREADS_PER_GEMV_IN_ROW) {
+        for (int i = 4 * offset; i < cols; i += 4 * threads_per_row) {
             const float4 w =
                 *reinterpret_cast<const float4*>(&W_folded[row * cols + i]);
-            const float4 x = *reinterpret_cast<const float4*>(&u[i]);
+            const float4 x = *reinterpret_cast<const float4*>(&v[i]);
             partial_dot += w.x * x.x + w.y * x.y + w.z * x.z + w.w * x.w;
             partial_sq += x.x * x.x + x.y * x.y + x.z * x.z + x.w * x.w;
         }
     }
-    const float dot = reduce(partial_dot, THREADS_PER_GEMV_IN_ROW);
-    const float sq = reduce(partial_sq, THREADS_PER_GEMV_IN_ROW);
+    float dot = 0.0f;
+    float sq = 0.0f;
+    if (threads_per_row <= 32) {
+        dot = reduce(partial_dot, threads_per_row);
+        sq = reduce(partial_sq, threads_per_row);
+    } else {
+        warp_sums(partial_dot, dots);
+        warp_sums(partial_sq, squares);
+        if (offset == 0) {
+            for (int i = 0; i < threads_per_row / 32; i++) {
+                dot += dots[threadIdx.x / 32 + i];
+                sq += squares[threadIdx.x / 32 + i];
+            }
+        }
+    }
     const float scale = 1.0f / sqrtf(sq / cols + EPS);
     return dot * scale;
-}
-
-__device__ inline float compute_gate(const float* y, const float* z, float* g,
-                                     const int size) {
-    float partial = 0.0f;
-    for (int i = threadIdx.x; i < size; i += blockDim.x) {
-        const float gate = y[i] * silu(z[i]);
-        g[i] = gate;
-        partial += gate * gate;
-    }
-    return partial;
 }
 
 __device__ inline float sum_squares(const float* v, const int size) {

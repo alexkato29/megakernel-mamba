@@ -2,7 +2,6 @@ import math
 
 import pytest
 import torch
-from torch.nn.functional import silu
 
 from megakernel_mamba.cuda import extension
 from megakernel_mamba.reference import rmsnorm
@@ -10,8 +9,6 @@ from megakernel_mamba.reference import rmsnorm
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")
 
 RTOL = 1e-5
-GATED_ATOL = 1e-7
-UNDERFLOW = 1e-30
 
 SIZES = [1, 255, 256, 257, 768, 1536]
 
@@ -90,60 +87,3 @@ def test_rmsnorm_leaves_inputs_unchanged(rng: torch.Generator) -> None:
 
     assert torch.equal(v, v_before)
     assert torch.equal(w, w_before)
-
-
-def run_gated(y: torch.Tensor, z: torch.Tensor, w: torch.Tensor) -> torch.Tensor:
-    out = torch.empty_like(y)
-    extension().gated_rmsnorm(y, z, w, out)
-    return out
-
-
-def test_gated_rmsnorm_matches_hand_computed_values() -> None:
-    y = torch.tensor([3.0, 4.0]).cuda()
-    z = torch.tensor([100.0, -100.0]).cuda()
-    w = torch.tensor([2.0, 0.5]).cuda()
-    expected = torch.tensor([300 / math.sqrt(45000 + 1e-5) * 2, 0.0])
-
-    out = run_gated(y, z, w)
-
-    torch.testing.assert_close(out.cpu(), expected, rtol=RTOL, atol=UNDERFLOW)
-
-
-@pytest.mark.parametrize("n", SIZES)
-def test_gated_rmsnorm_matches_reference(n: int, rng: torch.Generator) -> None:
-    y, z, w = torch.randn(3, n, generator=rng).cuda()
-    expected = rmsnorm(y * silu(z)) * w
-
-    out = run_gated(y, z, w)
-
-    torch.testing.assert_close(out, expected, rtol=RTOL, atol=GATED_ATOL)
-
-
-def test_gated_rmsnorm_closed_gate_gives_zeros(rng: torch.Generator) -> None:
-    y, w = torch.randn(2, 768, generator=rng).cuda()
-    z = torch.full((768,), -100.0).cuda()
-
-    out = run_gated(y, z, w)
-
-    assert out.abs().max() < UNDERFLOW
-
-
-@pytest.mark.parametrize("n", SIZES)
-def test_gated_rmsnorm_writes_only_its_outputs(n: int, rng: torch.Generator) -> None:
-    y, z, w = torch.randn(3, n, generator=rng).cuda()
-    buffer = torch.full((n + 512,), -7.0).cuda()
-
-    extension().gated_rmsnorm(y, z, w, buffer[:n])
-
-    assert (buffer[n:] == -7.0).all()
-
-
-def test_gated_rmsnorm_leaves_inputs_unchanged(rng: torch.Generator) -> None:
-    y, z, w = torch.randn(3, 768, generator=rng).cuda()
-    before = y.clone(), z.clone(), w.clone()
-
-    run_gated(y, z, w)
-
-    assert torch.equal(y, before[0])
-    assert torch.equal(z, before[1])
-    assert torch.equal(w, before[2])

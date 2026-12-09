@@ -23,13 +23,11 @@ class Extension(Protocol):
         self, u: torch.Tensor, W_folded: torch.Tensor, out: torch.Tensor
     ) -> None: ...
 
-    def gemv_out(self, v: torch.Tensor, W: torch.Tensor, out: torch.Tensor) -> None: ...
+    def normed_gemv_out(
+        self, g: torch.Tensor, W_folded: torch.Tensor, out: torch.Tensor
+    ) -> None: ...
 
     def rmsnorm(self, v: torch.Tensor, w: torch.Tensor, out: torch.Tensor) -> None: ...
-
-    def gated_rmsnorm(
-        self, y: torch.Tensor, z: torch.Tensor, w: torch.Tensor, out: torch.Tensor
-    ) -> None: ...
 
     def conv_step(
         self,

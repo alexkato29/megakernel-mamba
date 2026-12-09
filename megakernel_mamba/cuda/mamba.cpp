@@ -5,7 +5,7 @@ Mamba::Mamba(torch::Tensor input_norm, torch::Tensor W_in, torch::Tensor W_conv,
              torch::Tensor d, torch::Tensor rms_weight, torch::Tensor W_out,
              torch::Tensor final_norm_weight)
     : W_in(W_in * input_norm.unsqueeze(1)), W_conv(W_conv), conv_biases(conv_biases),
-      a(a), dt_bias(dt_bias), d(d), rms_weight(rms_weight), W_out(W_out),
+      a(a), dt_bias(dt_bias), d(d), W_out(W_out * rms_weight.unsqueeze(1)),
       final_norm_weight(final_norm_weight) {
     layers = W_in.size(0);
     const int d_model = W_in.size(2);
@@ -18,7 +18,6 @@ Mamba::Mamba(torch::Tensor input_norm, torch::Tensor W_in, torch::Tensor W_conv,
     running = vector(d_model);
     projected = vector(d_inner + d_xbc + heads);
     conv_out = vector(d_xbc);
-    y = vector(d_inner);
-    gated = vector(d_inner);
+    g = vector(d_inner);
     counter = torch::zeros({1}, torch::dtype(torch::kInt32).device(W_in.device()));
 }
