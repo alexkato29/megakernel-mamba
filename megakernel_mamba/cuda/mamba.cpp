@@ -16,7 +16,7 @@ Mamba::Mamba(torch::Tensor input_norm, torch::Tensor W_in, torch::Tensor W_conv,
 
     const auto vector = [&](int size) { return torch::empty({size}, W_in.options()); };
     running = vector(d_model);
-    projected = vector(d_inner + d_xbc + heads);
+    projected = vector(d_inner + d_xbc + 2 * heads);
     conv_out = vector(d_xbc);
     g = vector(d_inner);
     counter = torch::zeros({1}, torch::dtype(torch::kInt32).device(W_in.device()));

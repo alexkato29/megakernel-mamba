@@ -132,20 +132,23 @@ __device__ inline void shift_history(const float* x, float* hist, const int c) {
     hist[c * 3 + 2] = x[c];
 }
 
-__device__ inline float update_states(const float* x, const float* dt_raw,
+__device__ inline float update_states(const float x, const float dt, const float decay,
                                       const float* b, const float* c, float* H,
-                                      const float* a, const float* dt_bias,
-                                      const int channel, const int head,
-                                      const int nstates, const int offset) {
-    const float dt = softplus(dt_raw[head] + dt_bias[head]);
-    const float decay = expf(dt * a[head]);
-    const float input = dt * x[channel];
+                                      const int channel, const int nstates,
+                                      const int offset) {
+    const float input = dt * x;
 
     float sum = 0.0f;
-    for (int state = offset; state < nstates; state += THREADS_PER_STATE_CHANNEL) {
-        const float h = decay * H[channel * nstates + state] + input * b[state];
-        H[channel * nstates + state] = h;
-        sum += h * c[state];
+    for (int i = 4 * offset; i < nstates; i += 4 * THREADS_PER_STATE_CHANNEL) {
+        float4* states = reinterpret_cast<float4*>(&H[channel * nstates + i]);
+        const float4 old = *states;
+        const float4 in = *reinterpret_cast<const float4*>(&b[i]);
+        const float4 read = *reinterpret_cast<const float4*>(&c[i]);
+        const float4 h =
+            make_float4(decay * old.x + input * in.x, decay * old.y + input * in.y,
+                        decay * old.z + input * in.z, decay * old.w + input * in.w);
+        *states = h;
+        sum += h.x * read.x + h.y * read.y + h.z * read.z + h.w * read.w;
     }
     return sum;
 }

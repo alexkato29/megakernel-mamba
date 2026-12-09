@@ -87,9 +87,12 @@ __global__ void update_state_kernel(const float* x, const float* dt_raw, const f
     const int head = channel / (nchannels / nheads);
     const bool valid = channel < nchannels;
 
-    const float partial = valid ? update_states(x, dt_raw, b, c, H, a, dt_bias, channel,
-                                                head, nstates, offset)
-                                : 0.0f;
+    float partial = 0.0f;
+    if (valid) {
+        const float dt = softplus(dt_raw[head] + dt_bias[head]);
+        partial = update_states(x[channel], dt, expf(dt * a[head]), b, c, H, channel,
+                                nstates, offset);
+    }
     const float sum = reduce(partial, THREADS_PER_STATE_CHANNEL);
     if (valid && offset == 0) out[channel] = sum + d[head] * x[channel];
 }
@@ -100,6 +103,8 @@ void state_update(torch::Tensor x, torch::Tensor dt_raw, torch::Tensor b,
     const int nheads = dt_raw.size(0);
     const int nchannels = x.size(0);
     const int nstates = H.size(1);
+    TORCH_CHECK(nstates % 4 == 0, "state_update needs a multiple of 4 states, got ",
+                nstates);
     update_state_kernel<<<
         (nchannels * THREADS_PER_STATE_CHANNEL + THREADS - 1) / THREADS, THREADS>>>(
         x.data_ptr<float>(), dt_raw.data_ptr<float>(), b.data_ptr<float>(),

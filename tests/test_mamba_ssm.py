@@ -25,7 +25,7 @@ CHECKPOINT_D_STATE = 128
 
 SHAPES = pytest.mark.parametrize(
     ("layers", "d_model", "d_state", "headdim"),
-    [(2, 20, 7, 5), (3, 128, 16, 1), (2, 132, 5, 264), (24, 768, 128, 64)],
+    [(2, 20, 8, 5), (3, 128, 16, 1), (2, 132, 12, 264), (24, 768, 128, 64)],
     ids=["small", "one-channel-per-head", "one-head", "real"],
 )
 

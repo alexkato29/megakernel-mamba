@@ -35,7 +35,8 @@ __global__ void __launch_bounds__(THREADS, 1) mamba_kernel(const Model p) {
 
     float* silu_z = p.projected;
     float* xbc = silu_z + p.d_inner;
-    float* dt_raw = xbc + p.d_xbc;
+    float* dt = xbc + p.d_xbc;
+    float* decay = dt + p.heads;
     float* x = p.conv_out;
     float* b = x + p.d_inner;
     float* c = b + p.d_state;
@@ -54,18 +55,23 @@ __global__ void __launch_bounds__(THREADS, 1) mamba_kernel(const Model p) {
         {
             const int row = thread / THREADS_PER_GEMV_IN_ROW;
             const int offset = thread % THREADS_PER_GEMV_IN_ROW;
-            float dot_scale =
+            const float dot_scale =
                 dot_row_normed(p.u, W_in, partials, squares, rows, row, p.d_model,
                                offset, THREADS_PER_GEMV_IN_ROW);
 
             if (row < rows && offset == 0) {
-                if (row >= p.d_inner && row < p.d_inner + p.d_xbc) {
+                if (row < p.d_inner) {
+                    silu_z[row] = silu(dot_scale);
+                } else if (row < p.d_inner + p.d_xbc) {
                     conv_single_channel(dot_scale, hist, W_conv, conv_bias, p.conv_out,
                                         row - p.d_inner);
-                } else if (row < p.d_inner) {
-                    dot_scale = silu(dot_scale);
+                    p.projected[row] = dot_scale;
+                } else {
+                    const int head = row - p.d_inner - p.d_xbc;
+                    const float step = softplus(dot_scale + dt_bias[head]);
+                    dt[head] = step;
+                    decay[head] = expf(step * a[head]);
                 }
-                p.projected[row] = dot_scale;
             }
         }
         grid_sync(p.counter, ++sync * gridDim.x);
@@ -76,10 +82,10 @@ __global__ void __launch_bounds__(THREADS, 1) mamba_kernel(const Model p) {
             const int head = channel / (p.d_inner / p.heads);
             const bool valid = channel < p.d_inner;
 
-            const float partial = valid
-                                      ? update_states(x, dt_raw, b, c, H, a, dt_bias,
-                                                      channel, head, p.d_state, offset)
-                                      : 0.0f;
+            const float partial =
+                valid ? update_states(x[channel], dt[head], decay[head], b, c, H,
+                                      channel, p.d_state, offset)
+                      : 0.0f;
             const float sum = reduce(partial, THREADS_PER_STATE_CHANNEL);
             if (valid && offset == 0)
                 p.g[channel] = (sum + d[head] * x[channel]) * silu_z[channel];
@@ -142,8 +148,8 @@ void Mamba::forward(torch::Tensor u, torch::Tensor hist, torch::Tensor H,
         .heads = heads,
     };
 
-    TORCH_CHECK(p.d_model % 4 == 0 && d_inner % 4 == 0,
-                "forward needs d_model and d_inner to be multiples of 4");
+    TORCH_CHECK(p.d_model % 4 == 0 && d_inner % 4 == 0 && d_state % 4 == 0,
+                "forward needs d_model, d_inner and d_state to be multiples of 4");
     const int rows = d_inner + d_xbc + heads;
     const int threads =
         std::max(rows * THREADS_PER_GEMV_IN_ROW, p.d_model * THREADS_PER_GEMV_OUT_ROW);

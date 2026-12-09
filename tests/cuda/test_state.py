@@ -57,14 +57,14 @@ def run(
 def test_state_update_matches_hand_computed_values() -> None:
     x = torch.tensor([2.0]).cuda()
     zero = torch.zeros(1).cuda()
-    b = torch.tensor([1.0, 3.0]).cuda()
-    c = torch.tensor([10.0, 100.0]).cuda()
-    H = torch.tensor([[4.0, 8.0]]).cuda()
+    b = torch.tensor([1.0, 3.0, 0.0, 0.0]).cuda()
+    c = torch.tensor([10.0, 100.0, 0.0, 0.0]).cuda()
+    H = torch.tensor([[4.0, 8.0, 0.0, 0.0]]).cuda()
     a = torch.tensor([-1.0]).cuda()
     d = torch.tensor([0.5]).cuda()
     ln2 = math.log(2)
-    expected_H = torch.tensor([[2 + 2 * ln2, 4 + 6 * ln2]])
-    expected_out = 10 * expected_H[0, :1] + 100 * expected_H[0, 1:] + 1
+    expected_H = torch.tensor([[2 + 2 * ln2, 4 + 6 * ln2, 0.0, 0.0]])
+    expected_out = 10 * expected_H[0, :1] + 100 * expected_H[0, 1:2] + 1
 
     out = run(x, zero, b, c, H, a, zero, d)
 
@@ -76,13 +76,13 @@ def test_state_update_matches_hand_computed_values() -> None:
     ("heads", "channels", "states"),
     [
         (24, 1536, 128),
-        (3, 300, 7),
-        (300, 600, 5),
-        (1, 1, 1),
-        (1, 300, 7),
+        (3, 300, 132),
+        (300, 600, 20),
+        (1, 1, 4),
+        (1, 300, 12),
         (5, 255, 4),
         (4, 256, 4),
-        (257, 257, 3),
+        (257, 257, 4),
         (100, 100_000, 4),
     ],
     ids=[
@@ -120,8 +120,8 @@ def test_state_update_matches_reference_over_tokens(
 def test_state_update_softplus_does_not_overflow_at_large_inputs() -> None:
     x = torch.tensor([0.0, 1.0]).cuda()
     dt_raw = torch.tensor([100.0, -100.0]).cuda()
-    one = torch.ones(1).cuda()
-    H = torch.tensor([[2.0], [2.0]]).cuda()
+    one = torch.tensor([1.0, 0.0, 0.0, 0.0]).cuda()
+    H = torch.tensor([[2.0, 0.0, 0.0, 0.0], [2.0, 0.0, 0.0, 0.0]]).cuda()
     a = torch.tensor([-0.01, -1.0]).cuda()
     zeros = torch.zeros(2).cuda()
     expected = torch.tensor([2 * math.exp(-1), 2.0])
@@ -138,7 +138,7 @@ def test_state_update_softplus_does_not_overflow_at_large_inputs() -> None:
 def test_state_update_writes_only_its_channels(
     heads: int, channels: int, rng: torch.Generator
 ) -> None:
-    states = 7
+    states = 8
     out = torch.full((channels + 512,), -7.0).cuda()
     H = torch.full((channels + 512, states), -7.0).cuda()
 
@@ -159,7 +159,7 @@ def test_state_update_writes_only_its_channels(
 
 
 def test_state_update_leaves_inputs_unchanged(rng: torch.Generator) -> None:
-    heads, channels, states = 3, 300, 7
+    heads, channels, states = 3, 300, 12
     x = torch.randn(channels, generator=rng).cuda()
     dt_raw, dt_bias, d = torch.randn(3, heads, generator=rng).cuda()
     b, c = torch.randn(2, states, generator=rng).cuda()
@@ -172,3 +172,11 @@ def test_state_update_leaves_inputs_unchanged(rng: torch.Generator) -> None:
 
     for after, original in zip(inputs, before, strict=True):
         assert torch.equal(after, original)
+
+
+def test_state_update_rejects_states_not_a_multiple_of_4() -> None:
+    one = torch.ones(1).cuda()
+    states = torch.ones(7).cuda()
+
+    with pytest.raises(RuntimeError, match="multiple of 4"):
+        run(one, one, states, states, torch.ones(1, 7).cuda(), -one, one, one)
