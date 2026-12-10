@@ -3,3 +3,4 @@ IndentWidth: 4
 ColumnLimit: 88
 PointerAlignment: Left
 AllowShortIfStatementsOnASingleLine: WithoutElse
+IndentPPDirectives: Leave

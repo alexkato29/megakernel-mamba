@@ -56,6 +56,7 @@ __device__ inline float dot_row_normed(const float* v, const float* W_folded,
     float partial_dot = 0.0f;
     float partial_sq = 0.0f;
     if (row < rows) {
+        #pragma unroll 3
         for (int i = 4 * offset; i < cols; i += 4 * threads_per_row) {
             const float4 w =
                 *reinterpret_cast<const float4*>(&W_folded[row * cols + i]);
