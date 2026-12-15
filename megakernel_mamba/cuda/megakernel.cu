@@ -19,20 +19,14 @@ struct Model {
     float* conv_out;
     float* g;
     float* out;
-    int* counter;
+    unsigned long long* counter;
     int layers, d_model, d_inner, d_state, d_xbc, heads;
 };
 
-__global__ void __launch_bounds__(THREADS, 1) mamba_kernel(const Model p) {
-    const int block = blockIdx.x;
-    const int thread = block * blockDim.x + threadIdx.x;
+__device__ inline void layer_step(const Model& p, const int layer, const int thread,
+                                  float* partials, float* squares,
+                                  unsigned long long& sync) {
     const int rows = p.d_inner + p.d_xbc + p.heads;
-    int sync = 0;
-
-    __shared__ float partials[THREADS / 32];
-    __shared__ float squares[THREADS / 32];
-    __shared__ float scale;
-
     float* silu_z = p.projected;
     float* xbc = silu_z + p.d_inner;
     float* dt = xbc + p.d_xbc;
@@ -41,73 +35,83 @@ __global__ void __launch_bounds__(THREADS, 1) mamba_kernel(const Model p) {
     float* b = x + p.d_inner;
     float* c = b + p.d_state;
 
-    for (int layer = 0; layer < p.layers; layer++) {
-        float* hist = p.hist + layer * p.d_xbc * 3;
-        float* H = p.H + layer * p.d_inner * p.d_state;
-        const float* W_in = p.W_in + layer * rows * p.d_model;
-        const float* W_conv = p.W_conv + layer * p.d_xbc * 4;
-        const float* conv_bias = p.conv_bias + layer * p.d_xbc;
-        const float* a = p.a + layer * p.heads;
-        const float* dt_bias = p.dt_bias + layer * p.heads;
-        const float* d = p.d + layer * p.heads;
-        const float* W_out = p.W_out + layer * p.d_model * p.d_inner;
+    float* hist = p.hist + layer * p.d_xbc * 3;
+    float* H = p.H + layer * p.d_inner * p.d_state;
+    const float* W_in = p.W_in + layer * rows * p.d_model;
+    const float* W_conv = p.W_conv + layer * p.d_xbc * 4;
+    const float* conv_bias = p.conv_bias + layer * p.d_xbc;
+    const float* a = p.a + layer * p.heads;
+    const float* dt_bias = p.dt_bias + layer * p.heads;
+    const float* d = p.d + layer * p.heads;
+    const float* W_out = p.W_out + layer * p.d_model * p.d_inner;
 
-        {
-            const int row = thread / THREADS_PER_GEMV_IN_ROW;
-            const int offset = thread % THREADS_PER_GEMV_IN_ROW;
-            const float dot_scale =
-                dot_row_normed(p.u, W_in, partials, squares, rows, row, p.d_model,
-                               offset, THREADS_PER_GEMV_IN_ROW);
+    {
+        const int row = thread / THREADS_PER_GEMV_IN_ROW;
+        const int offset = thread % THREADS_PER_GEMV_IN_ROW;
+        const float dot_scale =
+            dot_row_normed(p.u, W_in, partials, squares, rows, row, p.d_model, offset,
+                           THREADS_PER_GEMV_IN_ROW);
 
-            if (row < rows && offset == 0) {
-                if (row < p.d_inner) {
-                    silu_z[row] = silu(dot_scale);
-                } else if (row < p.d_inner + p.d_xbc) {
-                    conv_single_channel(dot_scale, hist, W_conv, conv_bias, p.conv_out,
-                                        row - p.d_inner);
-                    p.projected[row] = dot_scale;
-                } else {
-                    const int head = row - p.d_inner - p.d_xbc;
-                    const float step = softplus(dot_scale + dt_bias[head]);
-                    dt[head] = step;
-                    decay[head] = expf(step * a[head]);
-                }
+        if (row < rows && offset == 0) {
+            if (row < p.d_inner) {
+                silu_z[row] = silu(dot_scale);
+            } else if (row < p.d_inner + p.d_xbc) {
+                conv_single_channel(dot_scale, hist, W_conv, conv_bias, p.conv_out,
+                                    row - p.d_inner);
+                p.projected[row] = dot_scale;
+            } else {
+                const int head = row - p.d_inner - p.d_xbc;
+                const float step = softplus(dot_scale + dt_bias[head]);
+                dt[head] = step;
+                decay[head] = expf(step * a[head]);
             }
         }
-        grid_sync(p.counter, ++sync * gridDim.x);
-
-        {
-            // Delayed history update due to an unexplained jump in runtime when
-            // performed during the convolution step
-            const int channel = gridDim.x * THREADS - 1 - thread;
-            if (channel < p.d_xbc) shift_history(xbc, hist, channel);
-        }
-        {
-            const int channel = thread / THREADS_PER_STATE_CHANNEL;
-            const int offset = thread % THREADS_PER_STATE_CHANNEL;
-            const int head = channel / (p.d_inner / p.heads);
-            const bool valid = channel < p.d_inner;
-
-            const float partial =
-                valid ? update_states(x[channel], dt[head], decay[head], b, c, H,
-                                      channel, p.d_state, offset)
-                      : 0.0f;
-            const float sum = reduce(partial, THREADS_PER_STATE_CHANNEL);
-            if (valid && offset == 0)
-                p.g[channel] = (sum + d[head] * x[channel]) * silu_z[channel];
-        }
-        grid_sync(p.counter, ++sync * gridDim.x);
-
-        {
-            const int row = thread / THREADS_PER_GEMV_OUT_ROW;
-            const int offset = thread % THREADS_PER_GEMV_OUT_ROW;
-            const float dot_scale =
-                dot_row_normed(p.g, W_out, partials, squares, p.d_model, row, p.d_inner,
-                               offset, THREADS_PER_GEMV_OUT_ROW);
-            if (row < p.d_model && offset == 0) p.u[row] += dot_scale;
-        }
-        grid_sync(p.counter, ++sync * gridDim.x);
     }
+    grid_sync(p.counter, ++sync * gridDim.x);
+
+    {
+        // Delayed history update due to an unexplained jump in runtime when
+        // performed during the convolution step
+        const int channel = gridDim.x * THREADS - 1 - thread;
+        if (channel < p.d_xbc) shift_history(xbc, hist, channel);
+    }
+    {
+        const int channel = thread / THREADS_PER_STATE_CHANNEL;
+        const int offset = thread % THREADS_PER_STATE_CHANNEL;
+        const int head = channel / (p.d_inner / p.heads);
+        const bool valid = channel < p.d_inner;
+
+        const float partial = valid ? update_states(x[channel], dt[head], decay[head],
+                                                    b, c, H, channel, p.d_state, offset)
+                                    : 0.0f;
+        const float sum = reduce(partial, THREADS_PER_STATE_CHANNEL);
+        if (valid && offset == 0)
+            p.g[channel] = (sum + d[head] * x[channel]) * silu_z[channel];
+    }
+    grid_sync(p.counter, ++sync * gridDim.x);
+
+    {
+        const int row = thread / THREADS_PER_GEMV_OUT_ROW;
+        const int offset = thread % THREADS_PER_GEMV_OUT_ROW;
+        const float dot_scale =
+            dot_row_normed(p.g, W_out, partials, squares, p.d_model, row, p.d_inner,
+                           offset, THREADS_PER_GEMV_OUT_ROW);
+        if (row < p.d_model && offset == 0) p.u[row] += dot_scale;
+    }
+    grid_sync(p.counter, ++sync * gridDim.x);
+}
+
+__global__ void __launch_bounds__(THREADS, 1) mamba_kernel(const Model p) {
+    const int block = blockIdx.x;
+    const int thread = block * blockDim.x + threadIdx.x;
+    unsigned long long sync = 0;
+
+    __shared__ float partials[THREADS / 32];
+    __shared__ float squares[THREADS / 32];
+    __shared__ float scale;
+
+    for (int layer = 0; layer < p.layers; layer++)
+        layer_step(p, layer, thread, partials, squares, sync);
 
     if (block == 0) {
         rmsnorm_block(sum_squares(p.u, p.d_model), p.u, p.final_norm, partials, &scale,
@@ -136,7 +140,7 @@ void Mamba::forward(torch::Tensor u, torch::Tensor hist, torch::Tensor H,
         .conv_out = conv_out.data_ptr<float>(),
         .g = g.data_ptr<float>(),
         .out = out.data_ptr<float>(),
-        .counter = counter.data_ptr<int>(),
+        .counter = reinterpret_cast<unsigned long long*>(counter.data_ptr<int64_t>()),
         .layers = layers,
         .d_model = static_cast<int>(u.size(0)),
         .d_inner = d_inner,

@@ -32,15 +32,16 @@ __device__ inline void warp_sums(float val, float* slots) {
     __syncthreads();
 }
 
-__device__ inline void grid_sync(int* counter, const int expected) {
+__device__ inline void grid_sync(unsigned long long* counter,
+                                 const unsigned long long expected) {
     __syncthreads();
     if (threadIdx.x == 0) {
         __threadfence();
-        atomicAdd(counter, 1);
-        int seen = 0;
+        atomicAdd(counter, 1ull);
+        unsigned long long seen = 0;
         for (int spins = 0; seen < expected; spins++) {
-            asm volatile("ld.acquire.gpu.global.s32 %0, [%1];"
-                         : "=r"(seen)
+            asm volatile("ld.acquire.gpu.global.u64 %0, [%1];"
+                         : "=l"(seen)
                          : "l"(counter)
                          : "memory");
             if (spins == SPIN_CAP) asm volatile("trap;");
