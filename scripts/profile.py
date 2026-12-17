@@ -27,7 +27,6 @@ def run_tokens(tokens: int, warmup: int) -> None:
         tokens: How many timed tokens.
         warmup: How many untimed tokens run first.
     """
-
     import torch
 
     from megakernel_mamba.cuda import extension

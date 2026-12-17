@@ -10,7 +10,19 @@ dependencies = [
 pythonpath = ["."]
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "UP", "B", "ANN"]
+select = [
+    "E", "F", "I", "UP", "B", "ANN",
+    "D", "ERA001", "PGH003", "PT", "PTH", "TD", "TID251",
+]
+ignore = ["D1", "TD002", "TD003"]
+
+[tool.ruff.lint.pydocstyle]
+convention = "google"
+
+[tool.ruff.lint.flake8-tidy-imports.banned-api]
+"torch.manual_seed".msg = "Use an explicit torch.Generator"
+"torch.cuda.manual_seed".msg = "Use an explicit torch.Generator"
+"torch.cuda.manual_seed_all".msg = "Use an explicit torch.Generator"
 
 [tool.pyright]
 include = ["megakernel_mamba", "scripts", "tests"]

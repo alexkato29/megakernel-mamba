@@ -22,3 +22,24 @@ repos:
         entry: uvx clang-format --dry-run --Werror
         language: system
         files: ^megakernel_mamba/cuda/.*\.(cu|h|cpp)$
+      - id: no-test-classes
+        name: tests are plain functions, not classes
+        entry: '^\s*class Test'
+        language: pygrep
+        files: ^tests/.*\.py$
+      - id: named-tolerances
+        name: nonzero rtol and atol are named constants
+        entry: '\b[ra]tol=[-.\d]*[1-9]'
+        language: pygrep
+        files: ^tests/.*\.py$
+      - id: gpu-tests-skip
+        name: GPU test files set the skipif pytestmark
+        entry: '^pytestmark = pytest\.mark\.skipif\(not torch\.cuda\.is_available\(\)'
+        language: pygrep
+        args: [--negate]
+        files: ^tests/(cuda/test_.*|test_mamba_ssm)\.py$
+      - id: comment-style
+        name: no em dashes, no semicolon or trailing period in comments
+        entry: '—|(^|\s)(#|//)\s.*(;|\.\s*$)'
+        language: pygrep
+        files: \.(py|cu|h|cpp)$
