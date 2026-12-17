@@ -15,6 +15,9 @@ Mamba::Mamba(torch::Tensor input_norm, torch::Tensor W_in, torch::Tensor W_conv,
     heads = a.size(1);
 
     const auto vector = [&](int size) { return torch::empty({size}, W_in.options()); };
+    const auto mailbox = torch::dtype(torch::kFloat32).pinned_memory(true);
+    inbox = torch::empty({d_model}, mailbox);
+    outbox = torch::empty({d_model}, mailbox);
     running = vector(d_model);
     projected = vector(d_inner + d_xbc + 2 * heads);
     conv_out = vector(d_xbc);

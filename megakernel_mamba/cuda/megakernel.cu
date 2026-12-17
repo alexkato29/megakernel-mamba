@@ -4,6 +4,7 @@
 constexpr int THREADS = THREADS_PER_NORM;
 
 struct Model {
+    const float* inbox;
     float* u;
     float* hist;
     float* H;
@@ -110,6 +111,9 @@ __global__ void __launch_bounds__(THREADS, 1) mamba_kernel(const Model p) {
     __shared__ float squares[THREADS / 32];
     __shared__ float scale;
 
+    if (thread < p.d_model) p.u[thread] = p.inbox[thread];
+    grid_sync(p.counter, ++sync * gridDim.x);
+
     for (int layer = 0; layer < p.layers; layer++)
         layer_step(p, layer, thread, partials, squares, sync);
 
@@ -121,10 +125,11 @@ __global__ void __launch_bounds__(THREADS, 1) mamba_kernel(const Model p) {
 
 void Mamba::forward(torch::Tensor u, torch::Tensor hist, torch::Tensor H,
                     torch::Tensor out) {
-    running.copy_(u);
+    inbox.copy_(u);
     counter.zero_();
 
     Model p{
+        .inbox = inbox.data_ptr<float>(),
         .u = running.data_ptr<float>(),
         .hist = hist.data_ptr<float>(),
         .H = H.data_ptr<float>(),
@@ -139,7 +144,7 @@ void Mamba::forward(torch::Tensor u, torch::Tensor hist, torch::Tensor H,
         .projected = projected.data_ptr<float>(),
         .conv_out = conv_out.data_ptr<float>(),
         .g = g.data_ptr<float>(),
-        .out = out.data_ptr<float>(),
+        .out = outbox.data_ptr<float>(),
         .counter = reinterpret_cast<unsigned long long*>(counter.data_ptr<int64_t>()),
         .layers = layers,
         .d_model = static_cast<int>(u.size(0)),
@@ -156,7 +161,10 @@ void Mamba::forward(torch::Tensor u, torch::Tensor hist, torch::Tensor H,
         std::max(rows * THREADS_PER_GEMV_IN_ROW, p.d_model * THREADS_PER_GEMV_OUT_ROW);
     const int blocks = (threads + THREADS - 1) / THREADS;
     void* args[] = {&p};
-    const cudaError_t status =
+    cudaError_t status =
         cudaLaunchCooperativeKernel((void*)mamba_kernel, blocks, THREADS, args, 0, 0);
     TORCH_CHECK(status == cudaSuccess, cudaGetErrorString(status));
+    status = cudaStreamSynchronize(0);
+    TORCH_CHECK(status == cudaSuccess, cudaGetErrorString(status));
+    out.copy_(outbox);
 }

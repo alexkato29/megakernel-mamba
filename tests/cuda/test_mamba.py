@@ -93,6 +93,19 @@ def test_forward_leaves_input_unchanged(rng: torch.Generator) -> None:
     assert torch.equal(u, u_before)
 
 
+def test_forward_on_cpu_tensors_matches_gpu_tensors(rng: torch.Generator) -> None:
+    layers, d_model, d_inner, d_state, _ = SMALL
+    model = mamba(random_model(*SMALL, rng))
+    hist, H = random_state(layers, d_inner, d_state, rng)
+    u = torch.randn(d_model, generator=rng)
+    on_gpu, on_cpu = torch.empty(d_model, device="cuda"), torch.empty(d_model)
+
+    model.forward(u.cuda(), hist.clone(), H.clone(), on_gpu)
+    model.forward(u, hist.clone(), H.clone(), on_cpu)
+
+    assert torch.equal(on_cpu, on_gpu.cpu())
+
+
 def test_forward_matches_reference_over_200_tokens_with_a_slow_head(
     rng: torch.Generator,
 ) -> None:

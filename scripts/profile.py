@@ -52,13 +52,12 @@ def run_tokens(tokens: int, warmup: int) -> None:
     )
     hist = torch.zeros(layers, d_xbc, 3, device="cuda")
     h = torch.zeros(layers, d_inner, d_state, device="cuda")
-    out = torch.empty(d_model, device="cuda")
+    out = torch.empty(d_model)
     inputs = torch.randn(warmup + tokens, d_model)
 
     def step(t: int) -> int:
         start = perf_counter_ns()
-        model.forward(inputs[t].cuda(), hist, h, out)
-        out.cpu()
+        model.forward(inputs[t], hist, h, out)
         return perf_counter_ns() - start
 
     for t in range(warmup):

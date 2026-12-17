@@ -2,7 +2,8 @@
 #include "mamba.h"
 
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
-    m.doc() = "Mamba-2 kernels. All tensors must be contiguous float32 on the GPU.";
+    m.doc() =
+        "Mamba-2 kernels. Tensors must be contiguous float32 on the GPU unless noted.";
     m.def(
         "normed_gemv_in", &normed_gemv_in,
         "out = (W_folded @ u) / sqrt(mean(u^2) + 1e-5), columns a multiple of 4 (CUDA)",
@@ -29,6 +30,7 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
              py::arg("conv_biases"), py::arg("a"), py::arg("dt_bias"), py::arg("d"),
              py::arg("rms_weight"), py::arg("W_out"), py::arg("final_norm_weight"))
         .def("forward", &Mamba::forward,
-             "out = final_norm(all blocks(u)), hist and H updated in place (CUDA)",
+             "out = final_norm(all blocks(u)), hist and H updated in place (CUDA). "
+             "u and out may be on either device",
              py::arg("u"), py::arg("hist"), py::arg("H"), py::arg("out"));
 }
