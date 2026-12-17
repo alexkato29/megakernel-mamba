@@ -2,6 +2,7 @@
 #include "ops.h"
 
 constexpr int THREADS = THREADS_PER_NORM;
+constexpr int POLL_CAP = 1 << 22; // About 5 s at 1.2 us per PCIe read
 
 struct Model {
     const float* inbox;
@@ -20,9 +21,31 @@ struct Model {
     float* conv_out;
     float* g;
     float* out;
+    int* flag;
+    int* decision;
     unsigned long long* counter;
     int layers, d_model, d_inner, d_state, d_xbc, heads;
 };
+
+__device__ inline int poll(const int* flag, int* seen) {
+    if (threadIdx.x == 0) {
+        int answer = EXIT;
+        for (int i = 0; i < POLL_CAP; i++) {
+            int value;
+            asm volatile("ld.acquire.sys.global.s32 %0, [%1];"
+                         : "=r"(value)
+                         : "l"(flag)
+                         : "memory");
+            if (value != WAIT) {
+                answer = value;
+                break;
+            }
+        }
+        *seen = answer;
+    }
+    __syncthreads();
+    return *seen;
+}
 
 __device__ inline void layer_step(const Model& p, const int layer, const int thread,
                                   float* partials, float* squares,
@@ -110,24 +133,41 @@ __global__ void __launch_bounds__(THREADS, 1) mamba_kernel(const Model p) {
     __shared__ float partials[THREADS / 32];
     __shared__ float squares[THREADS / 32];
     __shared__ float scale;
+    __shared__ int seen;
 
-    if (thread < p.d_model) p.u[thread] = p.inbox[thread];
-    grid_sync(p.counter, ++sync * gridDim.x);
+    while (true) {
+        if (block == 0) {
+            int answer = poll(p.flag, &seen);
+            if (answer == WORK) {
+                for (int i = threadIdx.x; i < p.d_model; i += THREADS) {
+                    p.u[i] = p.inbox[i];
+                }
+            } else if (answer == EXIT) {
+                if (threadIdx.x == 0) *p.flag = EXIT;
+            }
+            *p.decision = answer;
+        }
+        grid_sync(p.counter, ++sync * gridDim.x);
 
-    for (int layer = 0; layer < p.layers; layer++)
-        layer_step(p, layer, thread, partials, squares, sync);
+        if (*p.decision == EXIT) return;
 
-    if (block == 0) {
-        rmsnorm_block(sum_squares(p.u, p.d_model), p.u, p.final_norm, partials, &scale,
-                      p.out, p.d_model);
+        for (int layer = 0; layer < p.layers; layer++)
+            layer_step(p, layer, thread, partials, squares, sync);
+
+        if (block == 0) {
+            rmsnorm_block(sum_squares(p.u, p.d_model), p.u, p.final_norm, partials,
+                          &scale, p.out, p.d_model);
+            __threadfence_system();
+            __syncthreads();
+
+            if (threadIdx.x == 0) *p.flag = WAIT;
+            __threadfence_system();
+        }
+        grid_sync(p.counter, ++sync * gridDim.x);
     }
 }
 
-void Mamba::forward(torch::Tensor u, torch::Tensor hist, torch::Tensor H,
-                    torch::Tensor out) {
-    inbox.copy_(u);
-    counter.zero_();
-
+void Mamba::launch(torch::Tensor hist, torch::Tensor H) {
     Model p{
         .inbox = inbox.data_ptr<float>(),
         .u = running.data_ptr<float>(),
@@ -145,9 +185,11 @@ void Mamba::forward(torch::Tensor u, torch::Tensor hist, torch::Tensor H,
         .conv_out = conv_out.data_ptr<float>(),
         .g = g.data_ptr<float>(),
         .out = outbox.data_ptr<float>(),
+        .flag = flag.data_ptr<int>(),
+        .decision = decision.data_ptr<int>(),
         .counter = reinterpret_cast<unsigned long long*>(counter.data_ptr<int64_t>()),
         .layers = layers,
-        .d_model = static_cast<int>(u.size(0)),
+        .d_model = static_cast<int>(inbox.size(0)),
         .d_inner = d_inner,
         .d_state = d_state,
         .d_xbc = d_xbc,
@@ -161,10 +203,13 @@ void Mamba::forward(torch::Tensor u, torch::Tensor hist, torch::Tensor H,
         std::max(rows * THREADS_PER_GEMV_IN_ROW, p.d_model * THREADS_PER_GEMV_OUT_ROW);
     const int blocks = (threads + THREADS - 1) / THREADS;
     void* args[] = {&p};
-    cudaError_t status =
-        cudaLaunchCooperativeKernel((void*)mamba_kernel, blocks, THREADS, args, 0, 0);
+    cudaError_t status = cudaStreamSynchronize(0);
     TORCH_CHECK(status == cudaSuccess, cudaGetErrorString(status));
-    status = cudaStreamSynchronize(0);
+    status = cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking);
     TORCH_CHECK(status == cudaSuccess, cudaGetErrorString(status));
-    out.copy_(outbox);
+    status = cudaLaunchCooperativeKernel((void*)mamba_kernel, blocks, THREADS, args, 0,
+                                         stream);
+    TORCH_CHECK(status == cudaSuccess, cudaGetErrorString(status));
+    this->hist = hist;
+    this->H = H;
 }

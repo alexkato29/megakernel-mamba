@@ -13,7 +13,27 @@ class CudaMamba(Protocol):
 
     def forward(
         self, u: torch.Tensor, hist: torch.Tensor, H: torch.Tensor, out: torch.Tensor
-    ) -> None: ...
+    ) -> None:
+        """Runs one token through a kernel that stays on the GPU between calls.
+
+        The first call launches the kernel. It exits when the model is destroyed
+        or after about 5 seconds without a token, and later calls then raise.
+        torch.cuda.synchronize() waits for it to exit.
+
+        Args:
+            u: The input vector, shape (d_model,), on either device. Left unchanged.
+                With a CPU u, pending GPU work on hist and H must be finished first.
+            hist: The conv inputs from the previous 3 tokens, oldest first, shape
+                (layers, d_inner + 2 * d_state, 3). Updated in place. Must be the
+                same tensor on every call.
+            H: The SSM state, shape (layers, d_inner, d_state). Updated in place.
+                Must be the same tensor on every call.
+            out: Receives the output vector, shape (d_model,), on either device.
+
+        Raises:
+            RuntimeError: If hist or H changed, or the kernel does not answer.
+        """
+        ...
 
 
 class Extension(Protocol):

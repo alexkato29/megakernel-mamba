@@ -1,3 +1,4 @@
+from time import perf_counter, sleep
 from typing import cast
 
 import pytest
@@ -10,6 +11,7 @@ pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a G
 
 RTOL = 1e-4
 ATOL = 1e-4
+STOP_SECONDS = 2
 
 SMALL = (2, 36, 60, 8, 3)
 SHAPES = pytest.mark.parametrize(
@@ -95,13 +97,13 @@ def test_forward_leaves_input_unchanged(rng: torch.Generator) -> None:
 
 def test_forward_on_cpu_tensors_matches_gpu_tensors(rng: torch.Generator) -> None:
     layers, d_model, d_inner, d_state, _ = SMALL
-    model = mamba(random_model(*SMALL, rng))
+    reference = random_model(*SMALL, rng)
     hist, H = random_state(layers, d_inner, d_state, rng)
     u = torch.randn(d_model, generator=rng)
     on_gpu, on_cpu = torch.empty(d_model, device="cuda"), torch.empty(d_model)
 
-    model.forward(u.cuda(), hist.clone(), H.clone(), on_gpu)
-    model.forward(u, hist.clone(), H.clone(), on_cpu)
+    mamba(reference).forward(u.cuda(), hist.clone(), H.clone(), on_gpu)
+    mamba(reference).forward(u, hist.clone(), H.clone(), on_cpu)
 
     assert torch.equal(on_cpu, on_gpu.cpu())
 
@@ -127,3 +129,58 @@ def test_forward_matches_reference_over_200_tokens_with_a_slow_head(
 
         torch.testing.assert_close(out, expected[0], rtol=RTOL, atol=ATOL)
         torch.testing.assert_close(H, expected_H[:, 0], rtol=RTOL, atol=ATOL)
+
+
+def test_forward_matches_reference_after_an_idle_second(rng: torch.Generator) -> None:
+    layers, d_model, d_inner, d_state, _ = SMALL
+    reference = random_model(*SMALL, rng)
+    model = mamba(reference)
+    hist, H = random_state(layers, d_inner, d_state, rng)
+    out = torch.empty(d_model, device="cuda")
+
+    model.forward(torch.randn(d_model, generator=rng), hist, H, out)
+    sleep(1)
+    u = torch.randn(d_model, generator=rng).cuda()
+    expected, _, _ = reference(u[None], hist[:, None], H[:, None])
+    model.forward(u, hist, H, out)
+
+    torch.testing.assert_close(out, expected[0], rtol=RTOL, atol=ATOL)
+
+
+@pytest.mark.parametrize("tokens", [0, 1])
+def test_destroying_a_model_stops_its_kernel(tokens: int, rng: torch.Generator) -> None:
+    layers, d_model, d_inner, d_state, _ = SMALL
+    model = mamba(random_model(*SMALL, rng))
+    hist, H = random_state(layers, d_inner, d_state, rng)
+    for _ in range(tokens):
+        model.forward(torch.zeros(d_model), hist, H, torch.empty(d_model))
+
+    start = perf_counter()
+    del model
+    torch.cuda.synchronize()
+
+    assert perf_counter() - start < STOP_SECONDS
+
+
+def test_forward_rejects_a_different_state(rng: torch.Generator) -> None:
+    layers, d_model, d_inner, d_state, _ = SMALL
+    model = mamba(random_model(*SMALL, rng))
+    hist, H = random_state(layers, d_inner, d_state, rng)
+    u, out = torch.zeros(d_model), torch.empty(d_model)
+    model.forward(u, hist, H, out)
+
+    with pytest.raises(RuntimeError, match="same hist and H"):
+        model.forward(u, hist.clone(), H, out)
+
+
+def test_forward_raises_after_the_idle_kernel_exits(rng: torch.Generator) -> None:
+    layers, d_model, d_inner, d_state, _ = SMALL
+    model = mamba(random_model(*SMALL, rng))
+    hist, H = random_state(layers, d_inner, d_state, rng)
+    u, out = torch.zeros(d_model), torch.empty(d_model)
+
+    model.forward(u, hist, H, out)
+    torch.cuda.synchronize()
+
+    with pytest.raises(RuntimeError, match="kernel has exited"):
+        model.forward(u, hist, H, out)

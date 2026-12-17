@@ -1,4 +1,7 @@
 #include "mamba.h"
+#include <chrono>
+
+constexpr std::chrono::seconds HOST_CAP(20);
 
 Mamba::Mamba(torch::Tensor input_norm, torch::Tensor W_in, torch::Tensor W_conv,
              torch::Tensor conv_biases, torch::Tensor a, torch::Tensor dt_bias,
@@ -23,4 +26,32 @@ Mamba::Mamba(torch::Tensor input_norm, torch::Tensor W_in, torch::Tensor W_conv,
     conv_out = vector(d_xbc);
     g = vector(d_inner);
     counter = torch::zeros({1}, torch::dtype(torch::kInt64).device(W_in.device()));
+    decision = torch::zeros({1}, torch::dtype(torch::kInt32).device(W_in.device()));
+    flag = torch::zeros({1}, torch::dtype(torch::kInt32).pinned_memory(true));
+}
+
+Mamba::~Mamba() {
+    if (!stream) return;
+    __atomic_store_n(flag.data_ptr<int>(), EXIT, __ATOMIC_RELEASE);
+    cudaStreamSynchronize(stream);
+    cudaStreamDestroy(stream);
+}
+
+void Mamba::forward(torch::Tensor u, torch::Tensor hist, torch::Tensor H,
+                    torch::Tensor out) {
+    if (!stream) launch(hist, H);
+    TORCH_CHECK(hist.data_ptr() == this->hist.data_ptr() &&
+                    H.data_ptr() == this->H.data_ptr(),
+                "forward needs the same hist and H on every call");
+
+    int* bell = flag.data_ptr<int>();
+    TORCH_CHECK(*bell != EXIT, "the kernel has exited, build a new model");
+    TORCH_CHECK(*bell == WAIT, "the kernel never answered an earlier token");
+    inbox.copy_(u);
+    __atomic_store_n(bell, WORK, __ATOMIC_RELEASE);
+    const auto deadline = std::chrono::steady_clock::now() + HOST_CAP;
+    while (__atomic_load_n(bell, __ATOMIC_ACQUIRE) != WAIT)
+        TORCH_CHECK(std::chrono::steady_clock::now() < deadline,
+                    "the kernel did not answer");
+    out.copy_(outbox);
 }
