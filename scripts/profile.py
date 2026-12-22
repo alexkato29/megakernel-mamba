@@ -29,7 +29,7 @@ def run_tokens(tokens: int, warmup: int) -> None:
     """
     import torch
 
-    from megakernel_mamba.cuda import extension
+    from megakernel_mamba.cuda import extension, running
 
     # mamba2-130m's shapes, so timings match the real model without downloading it
     layers, d_model, d_inner, d_state, heads = 24, 768, 1536, 128, 24
@@ -57,14 +57,15 @@ def run_tokens(tokens: int, warmup: int) -> None:
 
     def step(t: int) -> int:
         start = perf_counter_ns()
-        model.forward(inputs[t], hist, h, out)
+        model.forward(inputs[t], out)
         return perf_counter_ns() - start
 
-    for t in range(warmup):
-        step(t)
-    torch.cuda.profiler.start()
-    samples = [step(t) for t in range(warmup, warmup + tokens)]
-    torch.cuda.profiler.stop()
+    with running(model, hist, h):
+        for t in range(warmup):
+            step(t)
+        torch.cuda.profiler.start()
+        samples = [step(t) for t in range(warmup, warmup + tokens)]
+        torch.cuda.profiler.stop()
 
     us = torch.tensor(samples, dtype=torch.float64) / 1e3
     quantiles = torch.tensor([0.5, 0.99, 0.999], dtype=torch.float64)

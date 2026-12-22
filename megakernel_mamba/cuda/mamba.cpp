@@ -30,22 +30,20 @@ Mamba::Mamba(torch::Tensor input_norm, torch::Tensor W_in, torch::Tensor W_conv,
     flag = torch::zeros({1}, torch::dtype(torch::kInt32).pinned_memory(true));
 }
 
-Mamba::~Mamba() {
+Mamba::~Mamba() { stop(); }
+
+void Mamba::stop() {
     if (!stream) return;
     __atomic_store_n(flag.data_ptr<int>(), EXIT, __ATOMIC_RELEASE);
     cudaStreamSynchronize(stream);
     cudaStreamDestroy(stream);
+    stream = nullptr;
 }
 
-void Mamba::forward(torch::Tensor u, torch::Tensor hist, torch::Tensor H,
-                    torch::Tensor out) {
-    if (!stream) launch(hist, H);
-    TORCH_CHECK(hist.data_ptr() == this->hist.data_ptr() &&
-                    H.data_ptr() == this->H.data_ptr(),
-                "forward needs the same hist and H on every call");
-
+void Mamba::forward(torch::Tensor u, torch::Tensor out) {
+    TORCH_CHECK(stream, "forward needs a running kernel, call start first");
     int* bell = flag.data_ptr<int>();
-    TORCH_CHECK(*bell != EXIT, "the kernel has exited, build a new model");
+    TORCH_CHECK(*bell != EXIT, "the kernel has exited, call stop and then start");
     TORCH_CHECK(*bell == WAIT, "the kernel never answered an earlier token");
     inbox.copy_(u);
     __atomic_store_n(bell, WORK, __ATOMIC_RELEASE);

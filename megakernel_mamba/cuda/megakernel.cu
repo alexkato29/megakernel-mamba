@@ -167,7 +167,8 @@ __global__ void __launch_bounds__(THREADS, 1) mamba_kernel(const Model p) {
     }
 }
 
-void Mamba::launch(torch::Tensor hist, torch::Tensor H) {
+void Mamba::start(torch::Tensor hist, torch::Tensor H) {
+    TORCH_CHECK(!stream, "the kernel is already running");
     Model p{
         .inbox = inbox.data_ptr<float>(),
         .u = running.data_ptr<float>(),
@@ -203,6 +204,8 @@ void Mamba::launch(torch::Tensor hist, torch::Tensor H) {
         std::max(rows * THREADS_PER_GEMV_IN_ROW, p.d_model * THREADS_PER_GEMV_OUT_ROW);
     const int blocks = (threads + THREADS - 1) / THREADS;
     void* args[] = {&p};
+    counter.zero_();
+    *flag.data_ptr<int>() = WAIT;
     cudaError_t status = cudaStreamSynchronize(0);
     TORCH_CHECK(status == cudaSuccess, cudaGetErrorString(status));
     status = cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking);

@@ -4,7 +4,7 @@ from typing import cast
 import pytest
 import torch
 
-from megakernel_mamba.cuda import mamba
+from megakernel_mamba.cuda import mamba, running
 from megakernel_mamba.reference import Mamba, MambaBlock
 
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")
@@ -57,7 +57,7 @@ def random_state(
 
 
 @SHAPES
-def test_forward_matches_reference_over_tokens(
+def test_forward_matches_reference_over_restarts(
     layers: int,
     d_model: int,
     d_inner: int,
@@ -76,7 +76,8 @@ def test_forward_matches_reference_over_tokens(
             u[None], hist[:, None], H[:, None]
         )
 
-        model.forward(u, hist, H, out)
+        with running(model, hist, H):
+            model.forward(u, out)
 
         torch.testing.assert_close(out, expected[0], rtol=RTOL, atol=ATOL)
         torch.testing.assert_close(hist, expected_hist[:, 0], rtol=RTOL, atol=ATOL)
@@ -90,7 +91,8 @@ def test_forward_leaves_input_unchanged(rng: torch.Generator) -> None:
     u = torch.randn(d_model, generator=rng).cuda()
     u_before = u.clone()
 
-    model.forward(u, hist, H, torch.empty(d_model, device="cuda"))
+    with running(model, hist, H):
+        model.forward(u, torch.empty(d_model, device="cuda"))
 
     assert torch.equal(u, u_before)
 
@@ -102,8 +104,10 @@ def test_forward_on_cpu_tensors_matches_gpu_tensors(rng: torch.Generator) -> Non
     u = torch.randn(d_model, generator=rng)
     on_gpu, on_cpu = torch.empty(d_model, device="cuda"), torch.empty(d_model)
 
-    mamba(reference).forward(u.cuda(), hist.clone(), H.clone(), on_gpu)
-    mamba(reference).forward(u, hist.clone(), H.clone(), on_cpu)
+    with running(mamba(reference), hist.clone(), H.clone()) as model:
+        model.forward(u.cuda(), on_gpu)
+    with running(mamba(reference), hist.clone(), H.clone()) as model:
+        model.forward(u, on_cpu)
 
     assert torch.equal(on_cpu, on_gpu.cpu())
 
@@ -117,18 +121,22 @@ def test_forward_matches_reference_over_200_tokens_with_a_slow_head(
         cast(MambaBlock, block).a[0] = -1e-4
     model = mamba(reference)
     hist, H = random_state(layers, d_inner, d_state, rng)
-    out = torch.empty(d_model, device="cuda")
-
-    for _ in range(200):
-        u = torch.randn(d_model, generator=rng).cuda()
-        expected, expected_hist, expected_H = reference(
-            u[None], hist[:, None], H[:, None]
+    inputs = torch.randn(200, d_model, generator=rng).cuda()
+    outs = torch.empty_like(inputs)
+    expected = []
+    expected_hist, expected_H = hist[:, None], H[:, None]
+    for u in inputs:
+        expected_out, expected_hist, expected_H = reference(
+            u[None], expected_hist, expected_H
         )
+        expected.append(expected_out)
 
-        model.forward(u, hist, H, out)
+    with running(model, hist, H):
+        for u, out in zip(inputs, outs, strict=True):
+            model.forward(u, out)
 
-        torch.testing.assert_close(out, expected[0], rtol=RTOL, atol=ATOL)
-        torch.testing.assert_close(H, expected_H[:, 0], rtol=RTOL, atol=ATOL)
+    torch.testing.assert_close(outs, torch.cat(expected), rtol=RTOL, atol=ATOL)
+    torch.testing.assert_close(H, expected_H[:, 0], rtol=RTOL, atol=ATOL)
 
 
 def test_forward_matches_reference_after_an_idle_second(rng: torch.Generator) -> None:
@@ -136,15 +144,36 @@ def test_forward_matches_reference_after_an_idle_second(rng: torch.Generator) ->
     reference = random_model(*SMALL, rng)
     model = mamba(reference)
     hist, H = random_state(layers, d_inner, d_state, rng)
+    first, second = torch.randn(2, d_model, generator=rng).cuda()
     out = torch.empty(d_model, device="cuda")
+    _, later_hist, later_H = reference(first[None], hist[:, None], H[:, None])
+    expected, _, _ = reference(second[None], later_hist, later_H)
 
-    model.forward(torch.randn(d_model, generator=rng), hist, H, out)
-    sleep(1)
-    u = torch.randn(d_model, generator=rng).cuda()
-    expected, _, _ = reference(u[None], hist[:, None], H[:, None])
-    model.forward(u, hist, H, out)
+    with running(model, hist, H):
+        model.forward(first, out)
+        sleep(1)
+        model.forward(second, out)
 
     torch.testing.assert_close(out, expected[0], rtol=RTOL, atol=ATOL)
+
+
+def test_start_serves_a_different_state_after_stop(rng: torch.Generator) -> None:
+    layers, d_model, d_inner, d_state, _ = SMALL
+    reference = random_model(*SMALL, rng)
+    model = mamba(reference)
+    hist, H = random_state(layers, d_inner, d_state, rng)
+    other_hist, other_H = random_state(layers, d_inner, d_state, rng)
+    u = torch.randn(d_model, generator=rng).cuda()
+    out = torch.empty(d_model, device="cuda")
+    expected, _, expected_H = reference(u[None], other_hist[:, None], other_H[:, None])
+
+    with running(model, hist, H):
+        model.forward(u, out)
+    with running(model, other_hist, other_H):
+        model.forward(u, out)
+
+    torch.testing.assert_close(out, expected[0], rtol=RTOL, atol=ATOL)
+    torch.testing.assert_close(other_H, expected_H[:, 0], rtol=RTOL, atol=ATOL)
 
 
 @pytest.mark.parametrize("tokens", [0, 1])
@@ -152,8 +181,9 @@ def test_destroying_a_model_stops_its_kernel(tokens: int, rng: torch.Generator) 
     layers, d_model, d_inner, d_state, _ = SMALL
     model = mamba(random_model(*SMALL, rng))
     hist, H = random_state(layers, d_inner, d_state, rng)
+    model.start(hist, H)
     for _ in range(tokens):
-        model.forward(torch.zeros(d_model), hist, H, torch.empty(d_model))
+        model.forward(torch.zeros(d_model), torch.empty(d_model))
 
     start = perf_counter()
     del model
@@ -162,15 +192,24 @@ def test_destroying_a_model_stops_its_kernel(tokens: int, rng: torch.Generator) 
     assert perf_counter() - start < STOP_SECONDS
 
 
-def test_forward_rejects_a_different_state(rng: torch.Generator) -> None:
-    layers, d_model, d_inner, d_state, _ = SMALL
+def test_forward_raises_before_start(rng: torch.Generator) -> None:
+    _, d_model, _, _, _ = SMALL
+    model = mamba(random_model(*SMALL, rng))
+
+    with pytest.raises(RuntimeError, match="call start first"):
+        model.forward(torch.zeros(d_model), torch.empty(d_model))
+
+
+def test_start_raises_while_the_kernel_runs(rng: torch.Generator) -> None:
+    layers, _, d_inner, d_state, _ = SMALL
     model = mamba(random_model(*SMALL, rng))
     hist, H = random_state(layers, d_inner, d_state, rng)
-    u, out = torch.zeros(d_model), torch.empty(d_model)
-    model.forward(u, hist, H, out)
 
-    with pytest.raises(RuntimeError, match="same hist and H"):
-        model.forward(u, hist.clone(), H, out)
+    with (
+        running(model, hist, H),
+        pytest.raises(RuntimeError, match="already running"),
+    ):
+        model.start(hist, H)
 
 
 def test_forward_raises_after_the_idle_kernel_exits(rng: torch.Generator) -> None:
@@ -179,8 +218,9 @@ def test_forward_raises_after_the_idle_kernel_exits(rng: torch.Generator) -> Non
     hist, H = random_state(layers, d_inner, d_state, rng)
     u, out = torch.zeros(d_model), torch.empty(d_model)
 
-    model.forward(u, hist, H, out)
-    torch.cuda.synchronize()
+    with running(model, hist, H):
+        model.forward(u, out)
+        torch.cuda.synchronize()
 
-    with pytest.raises(RuntimeError, match="kernel has exited"):
-        model.forward(u, hist, H, out)
+        with pytest.raises(RuntimeError, match="has exited"):
+            model.forward(u, out)

@@ -16,7 +16,7 @@ struct Mamba {
           torch::Tensor d, torch::Tensor rms_weight, torch::Tensor W_out,
           torch::Tensor final_norm_weight);
     ~Mamba();
-    void launch(torch::Tensor hist, torch::Tensor H);
-    void forward(torch::Tensor u, torch::Tensor hist, torch::Tensor H,
-                 torch::Tensor out);
+    void start(torch::Tensor hist, torch::Tensor H);
+    void stop();
+    void forward(torch::Tensor u, torch::Tensor out);
 };

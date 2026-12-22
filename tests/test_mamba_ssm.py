@@ -3,7 +3,7 @@ from typing import Protocol, cast
 import pytest
 import torch
 
-from megakernel_mamba.cuda import mamba
+from megakernel_mamba.cuda import mamba, running
 from megakernel_mamba.reference import Mamba, mamba_from_state_dict
 
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")
@@ -147,10 +147,12 @@ def test_cuda_matches_mamba_ssm_over_tokens(
     hist, H = random_state(layers, d_model, d_state, rng)
     ids = torch.randint(VOCAB, (TOKENS,), generator=rng).cuda()
     expected = mamba_ssm_outputs(mamba_ssm_model, ids, hist, H)
+    inputs = embedding[ids]
     outs = torch.empty(TOKENS, d_model, device="cuda")
 
-    for token, i in enumerate(ids):
-        model.forward(embedding[i], hist, H, outs[token])
+    with running(model, hist, H):
+        for u, out in zip(inputs, outs, strict=True):
+            model.forward(u, out)
 
     torch.testing.assert_close(outs, expected, rtol=RTOL, atol=ATOL)
 
@@ -180,9 +182,11 @@ def test_cuda_matches_mamba_ssm_on_checkpoint(
     hist, H = zero_checkpoint_state()
     ids = torch.randint(len(embedding), (TOKENS,), generator=rng).cuda()
     expected = mamba_ssm_outputs(checkpoint, ids, hist, H)
+    inputs = embedding[ids]
     outs = torch.empty(TOKENS, CHECKPOINT_D_MODEL, device="cuda")
 
-    for token, i in enumerate(ids):
-        model.forward(embedding[i], hist, H, outs[token])
+    with running(model, hist, H):
+        for u, out in zip(inputs, outs, strict=True):
+            model.forward(u, out)
 
     torch.testing.assert_close(outs, expected, rtol=RTOL, atol=ATOL)
