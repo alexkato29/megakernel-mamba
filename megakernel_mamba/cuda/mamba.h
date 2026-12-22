@@ -17,6 +17,7 @@ struct Mamba {
           torch::Tensor final_norm_weight);
     ~Mamba();
     void start(torch::Tensor hist, torch::Tensor H);
+    cudaError_t halt();
     void stop();
     void forward(torch::Tensor u, torch::Tensor out);
 };

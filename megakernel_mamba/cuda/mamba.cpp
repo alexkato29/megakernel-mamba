@@ -30,14 +30,21 @@ Mamba::Mamba(torch::Tensor input_norm, torch::Tensor W_in, torch::Tensor W_conv,
     flag = torch::zeros({1}, torch::dtype(torch::kInt32).pinned_memory(true));
 }
 
-Mamba::~Mamba() { stop(); }
+Mamba::~Mamba() { halt(); }
 
-void Mamba::stop() {
-    if (!stream) return;
+cudaError_t Mamba::halt() {
+    if (!stream) return cudaSuccess;
     __atomic_store_n(flag.data_ptr<int>(), EXIT, __ATOMIC_RELEASE);
-    cudaStreamSynchronize(stream);
+    const cudaError_t status = cudaStreamSynchronize(stream);
     cudaStreamDestroy(stream);
     stream = nullptr;
+    return status;
+}
+
+void Mamba::stop() {
+    const cudaError_t status = halt();
+    TORCH_CHECK(status == cudaSuccess, "the kernel failed and H was not written back: ",
+                cudaGetErrorString(status));
 }
 
 void Mamba::forward(torch::Tensor u, torch::Tensor out) {

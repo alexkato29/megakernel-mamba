@@ -29,10 +29,13 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
              py::arg("input_norm"), py::arg("W_in"), py::arg("W_conv"),
              py::arg("conv_biases"), py::arg("a"), py::arg("dt_bias"), py::arg("d"),
              py::arg("rms_weight"), py::arg("W_out"), py::arg("final_norm_weight"))
-        .def("start", &Mamba::start,
-             "Launches the kernel, which updates hist and H in place until stop (CUDA)",
-             py::arg("hist"), py::arg("H"))
-        .def("stop", &Mamba::stop, "Stops the kernel and waits for it to exit")
+        .def(
+            "start", &Mamba::start,
+            "Launches the kernel. It updates hist in place, and holds H until it exits "
+            "and writes it back (CUDA)",
+            py::arg("hist"), py::arg("H"))
+        .def("stop", &Mamba::stop,
+             "Stops the kernel and waits for it to exit. Raises if the kernel failed")
         .def("forward", &Mamba::forward,
              "out = final_norm(all blocks(u)) on the running kernel. u and out may be "
              "on either device",

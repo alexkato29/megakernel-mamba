@@ -12,6 +12,9 @@ pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a G
 RTOL = 1e-4
 ATOL = 1e-4
 STOP_SECONDS = 2
+B200_SHARED_MEMORY_BYTES = 232_448
+STATE_CHANNELS_PER_BLOCK = 16
+FLOAT_BYTES = 4
 
 SMALL = (2, 36, 60, 8, 3)
 SHAPES = pytest.mark.parametrize(
@@ -176,6 +179,54 @@ def test_start_serves_a_different_state_after_stop(rng: torch.Generator) -> None
     torch.testing.assert_close(other_H, expected_H[:, 0], rtol=RTOL, atol=ATOL)
 
 
+def test_stopping_before_any_token_leaves_the_state_unchanged(
+    rng: torch.Generator,
+) -> None:
+    layers, _, d_inner, d_state, _ = SMALL
+    model = mamba(random_model(*SMALL, rng))
+    hist, H = random_state(layers, d_inner, d_state, rng)
+    H_before = H.clone()
+
+    model.start(hist, H)
+    model.stop()
+
+    assert torch.equal(H, H_before)
+
+
+def test_stop_overwrites_the_tensor_with_the_state_the_kernel_holds(
+    rng: torch.Generator,
+) -> None:
+    layers, d_model, d_inner, d_state, _ = SMALL
+    reference = random_model(*SMALL, rng)
+    model = mamba(reference)
+    hist, H = random_state(layers, d_inner, d_state, rng)
+    u = torch.randn(d_model, generator=rng).cuda()
+    _, _, expected_H = reference(u[None], hist[:, None], H[:, None])
+
+    with running(model, hist, H):
+        model.forward(u, torch.empty(d_model))
+        H.copy_(torch.zeros(H.shape))
+
+    torch.testing.assert_close(H, expected_H[:, 0], rtol=RTOL, atol=ATOL)
+
+
+def test_state_matches_reference_after_the_idle_kernel_exits(
+    rng: torch.Generator,
+) -> None:
+    layers, d_model, d_inner, d_state, _ = SMALL
+    reference = random_model(*SMALL, rng)
+    model = mamba(reference)
+    hist, H = random_state(layers, d_inner, d_state, rng)
+    u = torch.randn(d_model, generator=rng).cuda()
+    _, _, expected_H = reference(u[None], hist[:, None], H[:, None])
+
+    with running(model, hist, H):
+        model.forward(u, torch.empty(d_model))
+        torch.cuda.synchronize()
+
+    torch.testing.assert_close(H, expected_H[:, 0], rtol=RTOL, atol=ATOL)
+
+
 @pytest.mark.parametrize("tokens", [0, 1])
 def test_destroying_a_model_stops_its_kernel(tokens: int, rng: torch.Generator) -> None:
     layers, d_model, d_inner, d_state, _ = SMALL
@@ -209,6 +260,25 @@ def test_start_raises_while_the_kernel_runs(rng: torch.Generator) -> None:
         running(model, hist, H),
         pytest.raises(RuntimeError, match="already running"),
     ):
+        model.start(hist, H)
+
+
+@pytest.mark.parametrize(
+    ("layers", "d_state"),
+    [
+        (2, 2048),
+        (B200_SHARED_MEMORY_BYTES // (FLOAT_BYTES * STATE_CHANNELS_PER_BLOCK * 16), 16),
+    ],
+    ids=["far-over", "exactly-the-limit"],
+)
+def test_start_raises_when_the_state_does_not_fit_in_shared_memory(
+    layers: int, d_state: int, rng: torch.Generator
+) -> None:
+    _, d_model, d_inner, _, heads = SMALL
+    model = mamba(random_model(layers, d_model, d_inner, d_state, heads, rng))
+    hist, H = random_state(layers, d_inner, d_state, rng)
+
+    with pytest.raises(RuntimeError, match="bytes of shared memory"):
         model.start(hist, H)
 
 

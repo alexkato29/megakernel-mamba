@@ -7,6 +7,7 @@ constexpr int THREADS_PER_GEMV_OUT_ROW = 128;
 constexpr int THREADS_PER_STATE_CHANNEL = 32;
 constexpr int THREADS_PER_NORM = 1024;
 constexpr int SPIN_CAP = 1 << 26;
+constexpr int STATE_CHANNELS_PER_BLOCK = 16;
 // These kernels rely on reduces that only work within one warp
 static_assert(THREADS_PER_GEMV_IN_ROW <= 32 && THREADS_PER_STATE_CHANNEL <= 32);
 

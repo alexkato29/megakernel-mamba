@@ -23,19 +23,25 @@ class CudaMamba(Protocol):
         Args:
             hist: The conv inputs from the previous 3 tokens, oldest first, shape
                 (layers, d_inner + 2 * d_state, 3). Updated in place by forward.
-            H: The SSM state, shape (layers, d_inner, d_state). Updated in place
-                by forward.
+            H: The SSM state, shape (layers, d_inner, d_state). Copied into the
+                kernel here. Stale while the kernel runs, and written back when
+                it exits.
 
         Raises:
-            RuntimeError: If the kernel is already running.
+            RuntimeError: If the kernel is already running, or H does not fit in
+                a block's shared memory.
         """
         ...
 
     def stop(self) -> None:
         """Stops the kernel and waits for it to exit. Does nothing if it is not up.
 
-        hist and H are safe to read once this returns. Destroying the model
-        calls it.
+        The kernel writes its state back to H as it exits, so hist and H are
+        current once this returns. Destroying the model stops the kernel too.
+
+        Raises:
+            RuntimeError: If the kernel failed. H then still holds what it held
+                at start.
         """
         ...
 
@@ -151,14 +157,14 @@ def running(
     """Keeps the model's kernel up for the body of a with block.
 
     Only call forward inside the block. Run the reference and compare tensors
-    after it, when the kernel has exited and hist and H are safe to read.
+    after it, when the kernel has exited and hist and H are current.
 
     Args:
         model: The CUDA model, with no kernel running.
         hist: The conv inputs from the previous 3 tokens, oldest first, shape
             (layers, d_inner + 2 * d_state, 3). Updated in place by forward.
-        H: The SSM state, shape (layers, d_inner, d_state). Updated in place by
-            forward.
+        H: The SSM state, shape (layers, d_inner, d_state). Stale inside the
+            block, and written back when it ends.
 
     Yields:
         The same model, with its kernel running.

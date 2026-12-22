@@ -4,6 +4,8 @@
 constexpr int THREADS = THREADS_PER_NORM;
 constexpr int POLL_CAP = 1 << 22; // About 5 s at 1.2 us per PCIe read
 
+enum Direction { TO_SHARED, TO_DEVICE };
+
 struct Model {
     const float* inbox;
     float* u;
@@ -47,8 +49,27 @@ __device__ inline int poll(const int* flag, int* seen) {
     return *seen;
 }
 
+__device__ inline void copy_state(const Model& p, float* H_shared,
+                                  const Direction direction) {
+    const int slot = threadIdx.x / THREADS_PER_STATE_CHANNEL;
+    const int channel = blockIdx.x * STATE_CHANNELS_PER_BLOCK + slot;
+    const int offset = threadIdx.x % THREADS_PER_STATE_CHANNEL;
+    if (slot >= STATE_CHANNELS_PER_BLOCK || channel >= p.d_inner) return;
+
+    for (int layer = 0; layer < p.layers; layer++) {
+        float* device = p.H + (layer * p.d_inner + channel) * p.d_state;
+        float* shared =
+            H_shared + (layer * STATE_CHANNELS_PER_BLOCK + slot) * p.d_state;
+        float* to = direction == TO_SHARED ? shared : device;
+        const float* from = direction == TO_SHARED ? device : shared;
+        for (int i = 4 * offset; i < p.d_state; i += 4 * THREADS_PER_STATE_CHANNEL)
+            *reinterpret_cast<float4*>(&to[i]) =
+                *reinterpret_cast<const float4*>(&from[i]);
+    }
+}
+
 __device__ inline void layer_step(const Model& p, const int layer, const int thread,
-                                  float* partials, float* squares,
+                                  float* partials, float* squares, float* H_shared,
                                   unsigned long long& sync) {
     const int rows = p.d_inner + p.d_xbc + p.heads;
     float* silu_z = p.projected;
@@ -60,7 +81,7 @@ __device__ inline void layer_step(const Model& p, const int layer, const int thr
     float* c = b + p.d_state;
 
     float* hist = p.hist + layer * p.d_xbc * 3;
-    float* H = p.H + layer * p.d_inner * p.d_state;
+    float* H = H_shared + layer * STATE_CHANNELS_PER_BLOCK * p.d_state;
     const float* W_in = p.W_in + layer * rows * p.d_model;
     const float* W_conv = p.W_conv + layer * p.d_xbc * 4;
     const float* conv_bias = p.conv_bias + layer * p.d_xbc;
@@ -100,13 +121,14 @@ __device__ inline void layer_step(const Model& p, const int layer, const int thr
         if (channel < p.d_xbc) shift_history(xbc, hist, channel);
     }
     {
-        const int channel = thread / THREADS_PER_STATE_CHANNEL;
-        const int offset = thread % THREADS_PER_STATE_CHANNEL;
+        const int slot = threadIdx.x / THREADS_PER_STATE_CHANNEL;
+        const int channel = blockIdx.x * STATE_CHANNELS_PER_BLOCK + slot;
+        const int offset = threadIdx.x % THREADS_PER_STATE_CHANNEL;
         const int head = channel / (p.d_inner / p.heads);
-        const bool valid = channel < p.d_inner;
+        const bool valid = slot < STATE_CHANNELS_PER_BLOCK && channel < p.d_inner;
 
         const float partial = valid ? update_states(x[channel], dt[head], decay[head],
-                                                    b, c, H, channel, p.d_state, offset)
+                                                    b, c, H, slot, p.d_state, offset)
                                     : 0.0f;
         const float sum = reduce(partial, THREADS_PER_STATE_CHANNEL);
         if (valid && offset == 0)
@@ -134,6 +156,9 @@ __global__ void __launch_bounds__(THREADS, 1) mamba_kernel(const Model p) {
     __shared__ float squares[THREADS / 32];
     __shared__ float scale;
     __shared__ int seen;
+    extern __shared__ __align__(sizeof(float4)) float H_shared[];
+
+    copy_state(p, H_shared, TO_SHARED);
 
     while (true) {
         if (block == 0) {
@@ -149,10 +174,13 @@ __global__ void __launch_bounds__(THREADS, 1) mamba_kernel(const Model p) {
         }
         grid_sync(p.counter, ++sync * gridDim.x);
 
-        if (*p.decision == EXIT) return;
+        if (*p.decision == EXIT) {
+            copy_state(p, H_shared, TO_DEVICE);
+            return;
+        }
 
         for (int layer = 0; layer < p.layers; layer++)
-            layer_step(p, layer, thread, partials, squares, sync);
+            layer_step(p, layer, thread, partials, squares, H_shared, sync);
 
         if (block == 0) {
             rmsnorm_block(sum_squares(p.u, p.d_model), p.u, p.final_norm, partials,
@@ -203,6 +231,20 @@ void Mamba::start(torch::Tensor hist, torch::Tensor H) {
     const int threads =
         std::max(rows * THREADS_PER_GEMV_IN_ROW, p.d_model * THREADS_PER_GEMV_OUT_ROW);
     const int blocks = (threads + THREADS - 1) / THREADS;
+    const size_t state_bytes =
+        sizeof(float) * layers * STATE_CHANNELS_PER_BLOCK * d_state;
+    const auto check_fit = [&](const cudaError_t status) {
+        if (status == cudaSuccess) return;
+        cudaGetLastError();
+        if (stream) cudaStreamDestroy(stream);
+        stream = nullptr;
+        TORCH_CHECK(
+            false, "the kernel cannot launch with ", state_bytes,
+            " bytes of shared memory per block for H: ", cudaGetErrorString(status));
+    };
+    check_fit(cudaFuncSetAttribute(mamba_kernel,
+                                   cudaFuncAttributeMaxDynamicSharedMemorySize,
+                                   static_cast<int>(state_bytes)));
     void* args[] = {&p};
     counter.zero_();
     *flag.data_ptr<int>() = WAIT;
@@ -210,9 +252,8 @@ void Mamba::start(torch::Tensor hist, torch::Tensor H) {
     TORCH_CHECK(status == cudaSuccess, cudaGetErrorString(status));
     status = cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking);
     TORCH_CHECK(status == cudaSuccess, cudaGetErrorString(status));
-    status = cudaLaunchCooperativeKernel((void*)mamba_kernel, blocks, THREADS, args, 0,
-                                         stream);
-    TORCH_CHECK(status == cudaSuccess, cudaGetErrorString(status));
+    check_fit(cudaLaunchCooperativeKernel((void*)mamba_kernel, blocks, THREADS, args,
+                                          state_bytes, stream));
     this->hist = hist;
     this->H = H;
 }
